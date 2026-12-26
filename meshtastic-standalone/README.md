@@ -1,6 +1,6 @@
 # pluginmeshtastic
 
-Version 2.3, modifiée en décembre 2026 à partir de la version 2.1 officielle :
+Version 2.3.1, modifiée en décembre 2026 à partir de la version 2.1 officielle :
 <https://github.com/meshtastic/pluginmeshtastic> (commit 123698f). Licence GPL-3.0, comme l'original.
 
 ## En français
@@ -41,6 +41,8 @@ Toutes les radios du groupe doivent avoir la même région, le même mode radio,
 - La connexion ne change plus les réglages de la radio (avant : région US imposée et limite légale coupée).
 - Corrigé : liaison USB, blocage de tout envoi TAK sans mot de passe enregistré, messages privés affichés chez
   les autres, rôle « Team Lead » et équipes « Dark Blue » / « Dark Green » perdus avec les anciens firmwares.
+- Corrigé (2.3.1) : les paquets de la radio étaient parfois traités dans le désordre. « Appliquer » pouvait alors
+  attendre 2 min 30 et annoncer à tort que la radio n'était pas revenue.
 - Contourné : les firmwares 2.7.23 à 2.7.26 vident les paquets TAK de l'ancien format ; le plugin utilise le nouveau.
 
 La suite, en anglais, est la notice technique.

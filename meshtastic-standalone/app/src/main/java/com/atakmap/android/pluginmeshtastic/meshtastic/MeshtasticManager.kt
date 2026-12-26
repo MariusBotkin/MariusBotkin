@@ -152,7 +152,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
     val connectionState: StateFlow<ConnectionState> = _connectionState
     
     // Message queues
-    private val incomingMessages = Channel<MeshProtos.FromRadio>(Channel.UNLIMITED)
+    private val incomingData = Channel<ByteArray>(Channel.UNLIMITED)
     private val outgoingMessages = Channel<MeshProtos.ToRadio>(Channel.UNLIMITED)
     private val outgoingTexts = Channel<MeshProtos.ToRadio>(Channel.UNLIMITED)
     
@@ -616,43 +616,47 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
      * Handle incoming data from radio
      */
     override fun handleFromRadio(data: ByteArray) {
-        scope.launch {
-            Log.i(TAG, "Received data from radio: ${data.size} bytes")
+        // One queue, read by one coroutine: "configuration complete" must not overtake the
+        // configuration, nor one packet another.
+        incomingData.trySend(data)
+    }
+
+    private fun processFromRadio(data: ByteArray) {
+        Log.i(TAG, "Received data from radio: ${data.size} bytes")
+        
+        // Log raw data for debugging protobuf parsing
+        val hexString = data.joinToString("") { "%02x".format(it) }
+        Log.d(TAG, "Raw data hex: $hexString")
+        
+        // Log first few bytes to identify message type
+        if (data.size >= 2) {
+            val firstByte = data[0].toInt() and 0xFF
+            val secondByte = data[1].toInt() and 0xFF
+            Log.d(TAG, "First two bytes: 0x%02x 0x%02x".format(firstByte, secondByte))
+        }
+        
+        try {
+            Log.d(TAG, "Attempting to parse FromRadio protobuf...")
             
-            // Log raw data for debugging protobuf parsing
-            val hexString = data.joinToString("") { "%02x".format(it) }
-            Log.d(TAG, "Raw data hex: $hexString")
+            // Parse with generated protobuf for logging
+            val generatedFromRadio = GeneratedMeshProtos.FromRadio.parseFrom(data)
+            Log.d(TAG, "Successfully parsed FromRadio protobuf")
+            logGeneratedFromRadioPacket(generatedFromRadio)
             
-            // Log first few bytes to identify message type
-            if (data.size >= 2) {
-                val firstByte = data[0].toInt() and 0xFF
-                val secondByte = data[1].toInt() and 0xFF
-                Log.d(TAG, "First two bytes: 0x%02x 0x%02x".format(firstByte, secondByte))
+            // Parse with our custom wrapper for the message processing pipeline
+            Log.d(TAG, "Attempting to parse with custom MeshProtos wrapper...")
+            val customFromRadio = MeshProtos.FromRadio.parseFrom(data)
+            if (customFromRadio != null) {
+                Log.d(TAG, "Custom parser succeeded")
+                processIncomingMessage(customFromRadio)
+            } else {
+                Log.w(TAG, "Custom parser returned null - message will not be processed")
             }
-            
-            try {
-                Log.d(TAG, "Attempting to parse FromRadio protobuf...")
-                
-                // Parse with generated protobuf for logging
-                val generatedFromRadio = GeneratedMeshProtos.FromRadio.parseFrom(data)
-                Log.d(TAG, "Successfully parsed FromRadio protobuf")
-                logGeneratedFromRadioPacket(generatedFromRadio)
-                
-                // Parse with our custom wrapper for the message processing pipeline
-                Log.d(TAG, "Attempting to parse with custom MeshProtos wrapper...")
-                val customFromRadio = MeshProtos.FromRadio.parseFrom(data)
-                if (customFromRadio != null) {
-                    Log.d(TAG, "Custom parser succeeded, sending to message pipeline")
-                    incomingMessages.send(customFromRadio)
-                } else {
-                    Log.w(TAG, "Custom parser returned null - message will not be processed")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to parse FromRadio message: ${e.message}")
-                Log.w(TAG, "Exception type: ${e.javaClass.simpleName}")
-                if (data.size < 10) {
-                    Log.w(TAG, "Data might be too short for valid protobuf (${data.size} bytes)")
-                }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to handle FromRadio message: ${e.message}")
+            Log.w(TAG, "Exception type: ${e.javaClass.simpleName}")
+            if (data.size < 10) {
+                Log.w(TAG, "Data might be too short for valid protobuf (${data.size} bytes)")
             }
         }
     }
@@ -1333,9 +1337,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
     private fun startMessageProcessing() {
         // Process incoming messages
         scope.launch {
-            for (fromRadio in incomingMessages) {
-                processIncomingMessage(fromRadio)
-            }
+            for (data in incomingData) processFromRadio(data)
         }
         
         // Process outgoing messages
