@@ -42,6 +42,7 @@ class MeshChatTest {
         override fun myNode() = node
         override fun nodeName(node: UInt) = stations.firstOrNull { it.node == node }?.name
         override fun nodeChannel(node: UInt) = 0
+        override fun hasKey(node: UInt) = true
         override fun announcesName() = !takRole
         override fun channels() = channels
         override fun nextPacketId() = nextId++

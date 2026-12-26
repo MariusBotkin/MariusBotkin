@@ -2,6 +2,7 @@ package com.atakmap.android.pluginmeshtastic
 
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.text.InputType
 import android.view.Gravity
@@ -9,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -151,6 +153,34 @@ class PaneViews(val context: Context, private val dialogContext: Context) {
     fun confirm(title: String, message: String, yes: String, onYes: () -> Unit) {
         AlertDialog.Builder(dialogContext).setTitle(title).setMessage(message)
             .setPositiveButton(yes) { _, _ -> onYes() }.setNegativeButton("Annuler", null).show()
+    }
+
+    /** The same question, with the picture it is about on top. */
+    fun confirmPicture(title: String, picture: Bitmap?, message: String, yes: String, onYes: () -> Unit) {
+        val box = LinearLayout(dialogContext)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(16), dp(8), dp(16), dp(8))
+        if (picture != null) box.addView(image(picture), full())
+        val text = TextView(dialogContext)
+        text.text = message
+        text.textSize = 14f
+        text.setPadding(0, dp(8), 0, 0)
+        box.addView(text)
+        val scroll = ScrollView(dialogContext)
+        scroll.addView(box)
+        AlertDialog.Builder(dialogContext).setTitle(title).setView(scroll)
+            .setPositiveButton(yes) { _, _ -> onYes() }.setNegativeButton("Annuler", null).show()
+    }
+
+    fun showPicture(title: String, picture: Bitmap, action: String, onAction: () -> Unit) {
+        AlertDialog.Builder(dialogContext).setTitle(title).setView(image(picture))
+            .setPositiveButton("Fermer", null).setNeutralButton(action) { _, _ -> onAction() }.show()
+    }
+
+    private fun image(picture: Bitmap) = ImageView(dialogContext).apply {
+        adjustViewBounds = true
+        maxHeight = dialogContext.resources.displayMetrics.heightPixels / 2
+        setImageBitmap(picture)
     }
 
     fun inform(title: String, message: String) {

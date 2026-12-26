@@ -16,6 +16,7 @@ object MeshProtos {
     const val PORTNUMS_ATAK_PLUGIN = 72
     const val PORTNUMS_ATAK_PLUGIN_V2 = 78  // TAKPacketV2 + zstd (TAKPacket-SDK), firmware 2.8+
     const val PORTNUMS_ATAK_FORWARDER = 257
+    const val PORTNUMS_PRIVATE_APP = 256  // Photos and files between two of these plugins
     const val PORTNUMS_ADMIN = 6  // Admin app for configuration
     const val PORTNUMS_ROUTING_APP = 5  // Routing app for routing messages
     const val PORTNUMS_TELEMETRY_APP = 67  // Telemetry app for device metrics
@@ -47,7 +48,9 @@ object MeshProtos {
         val channel: Int = 0,
         val wantAck: Boolean = true,
         val hopLimit: Int = 3,
-        val wantResponse: Boolean = false
+        val wantResponse: Boolean = false,
+        /** Everything else waiting in the radio goes first. */
+        val background: Boolean = false
     ) {
         companion object {
             private var packetIdCounter = 0x10000000 + java.security.SecureRandom().nextInt()
@@ -121,6 +124,7 @@ object MeshProtos {
                     .setChannel(pkt.channel)
                     .setHopLimit(pkt.hopLimit)
                     .setWantAck(pkt.wantAck)
+                if (pkt.background) meshPacket.setPriority(MeshProtos.MeshPacket.Priority.BACKGROUND)
                 
                 // Set source address if provided
                 pkt.from?.let { fromNodeId ->

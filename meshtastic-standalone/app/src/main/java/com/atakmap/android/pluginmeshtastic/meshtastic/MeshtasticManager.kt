@@ -37,6 +37,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         private const val TEXT_GAP_MS = 2500L
         /** After this, no answer about a text will come any more. */
         private const val TEXT_WATCH_MS = 3 * 60 * 1000L
+        private const val FILE_WATCH_MS = 60 * 1000L
         private const val DEFAULT_HOPS = 3
         /** How long a radio may take to restart and be read again after new settings. */
         private const val RESTART_LIMIT_MS = 150_000L
@@ -208,6 +209,9 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
 
         /** Port 1: a plain text message, for a channel or for one radio. */
         fun onTextMessage(from: UInt, to: UInt, id: UInt, channel: Int, text: String) {}
+
+        /** A packet on the port for private applications: part of a photo or file. */
+        fun onFilePacket(from: UInt, to: UInt, channel: Int, data: ByteArray) {}
     }
     
     
@@ -1380,6 +1384,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
                         notifyTextMessage(packet)
                     }
                     MeshProtos.PORTNUMS_NODEINFO_APP -> updateNodeName(packet)
+                    MeshProtos.PORTNUMS_PRIVATE_APP -> notifyFilePacket(packet)
                     MeshProtos.PORTNUMS_ATAK_PLUGIN -> {
                         Log.i(TAG, "Received ATAK Plugin message")
                         notifyAtakPluginMessage(packet.bytes, packet.from?.toString())
@@ -1493,7 +1498,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
                 val routingError = fromRadio.routingError
                 val packetId = routingError.originalId
                 val errorReason = routingError.errorReason.toString()
-                if (onTextError(packetId, errorReason) || admin.onError(packetId, errorReason)) return
+                if (onTextError(packetId, errorReason) || onFileError(packetId, errorReason) || admin.onError(packetId, errorReason)) return
                 
                 val pending = pendingPackets.remove(packetId)
                 if (pending != null) {
@@ -1560,6 +1565,17 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
                 handler.onTextMessage(from, packet.to ?: MeshProtos.ID_BROADCAST, packet.id, packet.channel, text)
             } catch (e: Exception) {
                 Log.e(TAG, "Error in text message handler", e)
+            }
+        }
+    }
+
+    private fun notifyFilePacket(packet: MeshProtos.DataPacket) {
+        val from = packet.from ?: return
+        atakMessageHandlers.forEach { handler ->
+            try {
+                handler.onFilePacket(from, packet.to ?: MeshProtos.ID_BROADCAST, packet.channel, packet.bytes)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error in file packet handler", e)
             }
         }
     }
@@ -1718,17 +1734,51 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
             "MAX_RETRANSMIT", "TIMEOUT", "NO_RESPONSE", "NO_ROUTE" ->
                 if (watch.to == null) watch.onStatus(ChatStatus.UNHEARD, "")
                 else watch.onStatus(ChatStatus.FAILED, "la personne n'a pas répondu")
-            "TOO_LARGE" -> watch.onStatus(ChatStatus.FAILED, "message trop long")
-            "DUTY_CYCLE_LIMIT" -> watch.onStatus(ChatStatus.FAILED, "limite légale d'émission atteinte, réessaie plus tard")
-            "RATE_LIMIT_EXCEEDED" -> watch.onStatus(ChatStatus.FAILED, "envois trop rapprochés, réessaie")
-            "NO_CHANNEL" -> watch.onStatus(ChatStatus.FAILED, "l'autre radio n'a pas ce canal")
-            "NO_INTERFACE" -> watch.onStatus(ChatStatus.FAILED, "émission coupée : règle la région")
-            "PKI_FAILED", "PKI_UNKNOWN_PUBKEY", "PKI_SEND_FAIL_PUBLIC_KEY" ->
-                watch.onStatus(ChatStatus.FAILED, "clés pas encore échangées avec cette radio, réessaie plus tard")
-            else -> watch.onStatus(ChatStatus.FAILED, reason)
+            else -> watch.onStatus(ChatStatus.FAILED, refusal(reason) ?: reason)
         }
         return true
     }
+
+    /** Why the radio will not send something, in words; null when it did send it. */
+    private fun refusal(reason: String): String? = when (reason) {
+        "TOO_LARGE" -> "message trop long"
+        "DUTY_CYCLE_LIMIT" -> "limite légale d'émission atteinte, réessaie plus tard"
+        "RATE_LIMIT_EXCEEDED" -> "envois trop rapprochés, réessaie"
+        "NO_CHANNEL" -> "l'autre radio n'a pas ce canal"
+        "NO_INTERFACE" -> "émission coupée : règle la région"
+        "PKI_FAILED", "PKI_UNKNOWN_PUBKEY", "PKI_SEND_FAIL_PUBLIC_KEY" ->
+            "clés pas encore échangées avec cette radio, réessaie plus tard"
+        else -> null
+    }
+
+    // ---- Photos and files -----------------------------------------------------------
+
+    private val fileWatches = ConcurrentHashMap<Int, (String) -> Unit>()
+
+    /** Put one packet of a file transfer on air. The pieces themselves let everything else go first. */
+    fun sendFilePacket(filePacket: FilePacket, to: UInt?, channel: Int, reliable: Boolean, onRefused: (String) -> Unit) {
+        if (_connectionState.value != ConnectionState.CONFIGURED || isLockdownGated()) return // counts as lost
+        val packet = MeshProtos.DataPacket(
+            to = to ?: MeshProtos.ID_BROADCAST, from = myNodeInfo?.myNodeNum, bytes = filePacket.encode(),
+            portNum = MeshProtos.PORTNUMS_PRIVATE_APP, channel = channel, wantAck = reliable, hopLimit = hops(),
+            background = filePacket is FilePacket.Data)
+        val id = packet.id.toInt()
+        fileWatches[id] = onRefused
+        scope.launch {
+            outgoingMessages.send(MeshProtos.ToRadio(packet = packet))
+            delay(FILE_WATCH_MS)
+            fileWatches.remove(id)
+        }
+    }
+
+    private fun onFileError(id: Int, reason: String): Boolean {
+        val onRefused = fileWatches.remove(id) ?: return false
+        refusal(reason)?.let(onRefused)
+        return true
+    }
+
+    /** Whether other radios repeat what this one sends. */
+    fun usesRelays(): Boolean = hops() > 0
 
     /** The hop limit chosen in the radio's settings. */
     private fun hops(): Int = loraConfig?.hopLimit?.takeIf { it in 1..7 } ?: DEFAULT_HOPS

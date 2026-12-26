@@ -7,6 +7,8 @@ import java.util.concurrent.TimeUnit
 /** Where a message stands. [code] is what the history file holds, [rank] orders the progress. */
 enum class ChatStatus(val code: Char, private val rank: Int) {
     RECEIVED('r', 9),
+    /** A file whose pieces are still coming in. */
+    RECEIVING('i', 0),
     /** Handed to the radio, no news yet. */
     WAITING('w', 0),
     /** The radio has queued it for transmission. */
@@ -37,7 +39,10 @@ data class ChatMessage(
     val time: Long,
     val mine: Boolean,
     val status: ChatStatus,
-    val detail: String = ""
+    val detail: String = "",
+    /** Path of the photo or file this message is about, empty for a plain text. */
+    val file: String = "",
+    val photo: Boolean = false
 )
 
 /**
@@ -88,6 +93,19 @@ class ChatStore(private val file: File?, private val limit: Int = 500) {
             if (at < 0 || !messages[at].status.canBecome(status)) return
             messages[at] = messages[at].copy(status = status, detail = detail)
             queueSave()
+        }
+        listener?.onChatChanged()
+    }
+
+    /** Replace a message, if it is still there. Progress need not be written to the file each time. */
+    fun update(key: String, save: Boolean = true, change: (ChatMessage) -> ChatMessage) {
+        synchronized(this) {
+            val at = messages.indexOfLast { it.key == key }
+            if (at < 0) return
+            val new = change(messages[at])
+            if (new == messages[at]) return
+            messages[at] = new
+            if (save) queueSave()
         }
         listener?.onChatChanged()
     }
@@ -163,20 +181,22 @@ class ChatStore(private val file: File?, private val limit: Int = 500) {
 
     private fun encode(m: ChatMessage): String = listOf(
         m.key, m.conversation, m.time.toString(), if (m.mine) "1" else "0", m.status.code.toString(),
-        m.author, m.text, m.detail
+        m.author, m.text, m.detail, m.file, if (m.photo) "1" else "0"
     ).joinToString("\t") { escape(it) }
 
     private fun decode(line: String): ChatMessage? {
         val f = line.split('\t').map { unescape(it) }
-        if (f.size != 8) return null
+        if (f.size != 10 && f.size != 8) return null // 8 until version 2.2
         val time = f[2].toLongOrNull() ?: return null
         val status = ChatStatus.of(f[4].firstOrNull() ?: '?')
-        return ChatMessage(
-            key = f[0], conversation = f[1], time = time, mine = f[3] == "1",
-            // Nobody is waiting for its answer any more.
-            status = if (status == ChatStatus.WAITING) ChatStatus.UNKNOWN else status,
-            author = f[5], text = f[6], detail = f[7]
-        )
+        val message = ChatMessage(key = f[0], conversation = f[1], time = time, mine = f[3] == "1", status = status,
+            author = f[5], text = f[6], detail = f[7], file = f.getOrElse(8) { "" }, photo = f.getOrNull(9) == "1")
+        return when (status) {
+            // Nobody is waiting for its answer any more, and the pieces of a file are gone.
+            ChatStatus.WAITING -> message.copy(status = ChatStatus.UNKNOWN)
+            ChatStatus.RECEIVING -> message.copy(status = ChatStatus.FAILED, detail = FileTransfers.INTERRUPTED)
+            else -> message
+        }
     }
 
     private fun escape(s: String) =

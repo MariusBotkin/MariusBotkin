@@ -4,12 +4,15 @@ import android.content.Context
 import android.widget.Toast
 import com.atakmap.android.preference.AtakPreferences
 import com.atakmap.coremap.cot.event.CotEvent
+import com.atakmap.coremap.filesystem.FileSystemUtils
 import android.util.Log
 import gov.tak.api.plugin.IServiceController
 import kotlinx.coroutines.*
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import com.geeksville.mesh.ATAKProtos
 import com.geeksville.mesh.ConfigProtos.Config.DeviceConfig.Role
 import com.google.protobuf.InvalidProtocolBufferException
@@ -50,6 +53,8 @@ class AtakMeshtasticBridge(
         const val PREF_CHAT_IN_ATAK = PREF_PREFIX + "chat_in_atak"
         const val PREF_ALLOW_PUBLIC = PREF_PREFIX + "allow_public"
         private const val CHAT_FILE = "meshtastic_chat.txt"
+        /** Under the atak folder, where the user can find photos and files again. */
+        const val FILE_FOLDER = "tools/meshtastic"
         private const val PUBLIC_WARNING_GAP_MS = 10 * 60 * 1000L
         
         // Connection types
@@ -397,6 +402,9 @@ class AtakMeshtasticBridge(
         gateway?.stop()
         gateway = null
         chat = null
+        files = null
+        fileLoop?.close()
+        fileLoop = null
         chatStore?.close()
         chatStore = null
         
@@ -626,6 +634,8 @@ class AtakMeshtasticBridge(
         override fun myNode(): UInt? = meshtasticManager?.getMyNodeInfo()?.myNodeNum
         override fun nodeName(node: UInt): String? = meshtasticManager?.getNodeInfo(node.toString())?.longName
         override fun nodeChannel(node: UInt): Int = meshtasticManager?.getNodeInfo(node.toString())?.channel ?: 0
+        override fun hasKey(node: UInt): Boolean =
+            meshtasticManager?.getNodeInfo(node.toString())?.user?.publicKey?.isEmpty == false
         override fun announcesName(): Boolean = when (meshtasticManager?.getDeviceRole()) {
             null, Role.TAK, Role.TAK_TRACKER, Role.CLIENT_HIDDEN -> false
             else -> true
@@ -639,6 +649,59 @@ class AtakMeshtasticBridge(
         }
     }
 
+    /** Photos and files; null until [startChat]. */
+    var files: MeshFiles? = null
+        private set
+
+    /** The one thread on which file transfers run. */
+    private class FileLoop : FileTransfers.Loop {
+        private val executor = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "meshtastic-files").apply { isDaemon = true }
+        }
+
+        override fun now(): Long = System.nanoTime() / 1_000_000
+        override fun after(ms: Long, action: () -> Unit) {
+            if (executor.isShutdown) return
+            executor.schedule({
+                try {
+                    action()
+                } catch (e: Exception) {
+                    Log.e(TAG, "File transfer step failed", e)
+                }
+            }, ms, TimeUnit.MILLISECONDS)
+        }
+
+        fun close() {
+            executor.shutdownNow()
+        }
+    }
+
+    private var fileLoop: FileLoop? = null
+
+    private val fileRadio = object : MeshFiles.Radio {
+        override fun isReady(): Boolean = isRadioReady()
+        override fun myNode(): UInt? = meshtasticManager?.getMyNodeInfo()?.myNodeNum
+        override fun pace(): RadioPace = RadioPace.of(meshtasticManager?.getLoraConfig())
+        override fun relays(): Boolean = meshtasticManager?.usesRelays() ?: true
+        override fun airUsedPercent(): Float? = getCurrentDeviceMetrics()?.airUtilTx
+        override fun backlog(): Int {
+            val (free, max) = meshtasticManager?.getQueueInfo() ?: return 0
+            if (max <= free) return 0
+            val queued = (max - free).toInt()
+            // The radio only tells when asked, or when it is given something to send.
+            if (queued > 1) meshtasticManager?.requestQueueStatus()
+            return queued
+        }
+        override fun send(packet: FilePacket, to: UInt?, channel: Int, reliable: Boolean, onRefused: (String) -> Unit) {
+            meshtasticManager?.sendFilePacket(packet, to, channel, reliable) { reason -> fileLoop?.after(0) { onRefused(reason) } }
+        }
+    }
+
+    override fun onFilePacket(from: UInt, to: UInt, channel: Int, data: ByteArray) {
+        val direct = to != MeshProtos.ID_BROADCAST
+        if (!direct || to == fileRadio.myNode()) files?.onPacket(from, direct, channel, data)
+    }
+
     /** Start the chat; call after [initialize]. */
     fun startChat(map: com.atakmap.android.maps.MapView, output: AtakGateway.Output): AtakGateway {
         val store = ChatStore(File(map.context.filesDir, CHAT_FILE))
@@ -648,6 +711,8 @@ class AtakMeshtasticBridge(
         chatStore = store
         this.gateway = gateway
         this.chat = chat
+        val loop = FileLoop().also { fileLoop = it }
+        files = MeshFiles(chat, fileRadio, loop, gateway, FileSystemUtils.getItem(FILE_FOLDER))
         gateway.start()
         return gateway
     }

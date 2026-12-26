@@ -1,6 +1,6 @@
 # pluginmeshtastic
 
-Version 2.2, modifiée en décembre 2026 à partir de la version 2.1 officielle :
+Version 2.3, modifiée en décembre 2026 à partir de la version 2.1 officielle :
 <https://github.com/meshtastic/pluginmeshtastic> (commit 123698f). Licence GPL-3.0, comme l'original.
 
 ## En français
@@ -23,9 +23,21 @@ Toutes les radios du groupe doivent avoir la même région, le même mode radio,
 - Les gens sans ATAK lisent ces messages dans l'application Meshtastic, et leurs réponses arrivent dans ATAK.
 - Par sécurité, rien n'est envoyé sur un canal public (sans clé privée), sauf si tu l'autorises dans Réglages.
 
+**Photos et fichiers**
+
+- Onglet **Chat**, boutons **Photo** et **Fichier**. Ou, dans ATAK, « Envoyer » puis « Meshtastic ».
+- Il faut cette version du plugin des deux côtés. Une radio sans ATAK ne voit ni les photos ni les fichiers.
+- La photo est réduite à 10 Ko au plus (5 Ko environ en « Long Fast ») et perd sa position GPS et sa date.
+  Un fichier peut faire jusqu'à 30 Ko une fois compressé, moins dans les modes lents.
+- La durée est annoncée avant l'envoi. En « Short Fast », compte moins d'une minute pour une photo.
+- Les morceaux perdus sont redemandés. Les messages et les positions passent avant.
+- Touche un envoi en cours pour l'arrêter, ou un envoi raté pour le reprendre.
+- Les fichiers reçus sont dans `atak/tools/meshtastic`. Rien ne s'ouvre dans ATAK sans que tu le demandes.
+
 **Changements depuis la version 2.1**
 
-- Ajouté : onglet Chat, passerelle avec les utilisateurs sans ATAK, réglages de la radio, textes en français.
+- Ajouté (2.3) : photos et petits fichiers par radio.
+- Ajouté (2.2) : onglet Chat, passerelle avec les utilisateurs sans ATAK, réglages de la radio, textes en français.
 - La connexion ne change plus les réglages de la radio (avant : région US imposée et limite légale coupée).
 - Corrigé : liaison USB, blocage de tout envoi TAK sans mot de passe enregistré, messages privés affichés chez
   les autres, rôle « Team Lead » et équipes « Dark Blue » / « Dark Green » perdus avec les anciens firmwares.
@@ -51,6 +63,8 @@ No standalone Meshtastic Android app required.
 - Direct BLE / USB-Serial PhoneAPI client (no IMeshService dependency)
 - Chat tab: one conversation per channel or per radio, history kept, delivery status, unread count
 - Gateway between ATAK's own chat and plain Meshtastic text messages, for people without ATAK
+- Photos and small files, to a channel or one radio (port 256, 200-byte pieces, background priority).
+  Receivers ask for the pieces they miss; needs this plugin on both sides (`FileTransfers.kt`)
 - Radio settings (region, preset, hops, power, role, names, channels and keys, channel links).
   Nothing is written before "Appliquer"; the plugin reads the radio back afterwards to check
 - TAK traffic as TAKPacketV2 on port 78 (firmware 2.7.23+, or as soon as the mesh uses it), converted and zstd-compressed by

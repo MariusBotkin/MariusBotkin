@@ -1,14 +1,17 @@
 package com.atakmap.android.pluginmeshtastic
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -20,6 +23,7 @@ import com.atakmap.android.pluginmeshtastic.meshtastic.ChatText
 import com.atakmap.android.pluginmeshtastic.meshtastic.MeshChat
 import com.atakmap.android.pluginmeshtastic.plugin.R
 import com.geeksville.mesh.ChannelProtos.Channel
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,6 +34,7 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
     fun interface Unread { fun onUnread(count: Int) }
 
     private val ui = PaneViews(root.context, dialogContext)
+    private val share = FileShare(ui, dialogContext, bridge)
     private val handler = Handler(Looper.getMainLooper())
     private val picker: Button = root.part(R.id.chat_conversation)
     private val hint: TextView = root.part(R.id.chat_hint)
@@ -46,6 +51,11 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
         list.setOnItemClickListener { _, _, position, _ -> onMessageTapped(adapter.getItem(position)) }
         picker.setOnClickListener { pickConversation() }
         root.part<Button>(R.id.chat_send).setOnClickListener { send() }
+        root.part<Button>(R.id.chat_photo).setOnClickListener {
+            ui.menu("Envoyer une photo", listOf("Prendre une photo" to { share.takePhoto(conversation) },
+                "Choisir une photo" to { share.pickPhoto(conversation) }))
+        }
+        root.part<Button>(R.id.chat_file).setOnClickListener { share.pickFile(conversation) }
     }
 
     /** The chat exists only while the plugin runs; called each time it starts. */
@@ -136,11 +146,16 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
     }
 
     private fun confirmClear() = ui.confirm("Effacer la conversation ?",
-        "Les messages de « ${nameOf(conversation)} » seront effacés de cet appareil seulement.", "Effacer") {
+        "Les messages de « ${nameOf(conversation)} » seront effacés de cet appareil seulement. " +
+            "Les photos et les fichiers restent dans le dossier atak/${AtakMeshtasticBridge.FILE_FOLDER}.", "Effacer") {
         bridge.chat?.store?.clear(conversation)
     }
 
     private fun onMessageTapped(message: ChatMessage) {
+        if (message.file.isNotEmpty() || message.status == ChatStatus.RECEIVING) {
+            onFileTapped(message)
+            return
+        }
         val actions = mutableListOf<Pair<String, () -> Unit>>("Copier le texte" to { ui.copy("Message", message.text) })
         if (message.mine && message.status in listOf(ChatStatus.FAILED, ChatStatus.UNHEARD, ChatStatus.UNKNOWN)) {
             actions.add(0, "Renvoyer" to {
@@ -149,6 +164,44 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
             })
         }
         ui.menu("Message", actions)
+    }
+
+    private fun onFileTapped(message: ChatMessage) {
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (message.mine && message.status == ChatStatus.WAITING) actions.add("Arrêter l'envoi" to { bridge.files?.cancel(message); Unit })
+        if (message.mine && message.status in listOf(ChatStatus.FAILED, ChatStatus.UNKNOWN)) actions.add("Renvoyer" to {
+            bridge.files?.resend(message)?.let { ui.inform("Envoi impossible", it) }
+            Unit
+        })
+        if (message.file.isNotEmpty()) {
+            if (message.photo) {
+                if (actions.isEmpty()) {
+                    share.show(message)
+                    return
+                }
+                actions.add("Voir la photo" to { share.show(message) })
+            } else {
+                actions.add("Ouvrir dans ATAK" to { share.importInAtak(message) })
+                actions.add("Partager" to { share.share(message) })
+            }
+        }
+        if (actions.isNotEmpty()) ui.menu(if (message.photo) "Photo" else message.text, actions)
+    }
+
+    /** Small versions of the photos in the list. */
+    private val thumbnails = object : LruCache<String, Bitmap>(30) {
+        override fun create(path: String): Bitmap? = Photos.read({ File(path).inputStream() }, 400)
+    }
+
+    private fun showPhoto(view: ImageView, message: ChatMessage): Boolean {
+        val picture = if (message.photo && message.file.isNotEmpty()) thumbnails.get(message.file) else null
+        view.show(picture != null)
+        view.setImageBitmap(picture)
+        if (picture == null) return false
+        val scale = minOf(ui.dp(220) / picture.width.toFloat(), ui.dp(220) / picture.height.toFloat())
+        view.layoutParams = LinearLayout.LayoutParams((picture.width * scale).toInt(), (picture.height * scale).toInt())
+            .apply { bottomMargin = ui.dp(4) }
+        return true
     }
 
     private inner class Messages : BaseAdapter() {
@@ -172,8 +225,15 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
             val message = items[position]
             row.gravity = if (message.mine) Gravity.END else Gravity.START
             bubble.setBackgroundColor(if (message.mine) 0xFF0B3D6B.toInt() else PaneViews.CARD)
-            (bubble.getChildAt(0) as TextView).text = message.text
-            val foot = bubble.getChildAt(1) as TextView
+            val photo = showPhoto(bubble.getChildAt(0) as ImageView, message)
+            val body = bubble.getChildAt(1) as TextView
+            body.show(!photo)
+            body.text = when {
+                message.file.isEmpty() -> message.text
+                message.photo -> "Photo effacée du téléphone"
+                else -> "📄 ${message.text}"
+            }
+            val foot = bubble.getChildAt(2) as TextView
             foot.text = footer(message)
             foot.setTextColor(when (message.status) {
                 ChatStatus.FAILED -> PaneViews.RED
@@ -190,6 +250,7 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
             val bubble = LinearLayout(ui.context)
             bubble.orientation = LinearLayout.VERTICAL
             bubble.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(2))
+            bubble.addView(ImageView(ui.context))
             ui.text(bubble, "", 15f, PaneViews.WHITE).setPadding(0, 0, 0, ui.dp(2))
             ui.text(bubble, "", 11f)
             row.addView(bubble, LinearLayout.LayoutParams(
@@ -205,16 +266,20 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
         val date = Date(message.time)
         val sameDay = System.currentTimeMillis() - message.time < 12 * 3600 * 1000L
         val at = (if (sameDay) time else dayAndTime).format(date)
-        if (!message.mine) return "${message.author} · $at"
+        if (!message.mine) return "${message.author} · $at" + when (message.status) {
+            ChatStatus.RECEIVING -> " · réception ${message.detail}"
+            ChatStatus.FAILED -> " · ${message.detail}"
+            else -> ""
+        }
         val state = when (message.status) {
-            ChatStatus.WAITING -> "envoi…"
+            ChatStatus.WAITING -> if (message.detail.isEmpty()) "envoi…" else "envoi ${message.detail}"
             ChatStatus.SENT -> "envoyé"
             ChatStatus.RELAYED -> if (MeshChat.channelOf(message.conversation) != null) "entendu par une autre radio"
                 else "relayé, réception pas encore confirmée"
-            ChatStatus.DELIVERED -> "reçu"
+            ChatStatus.DELIVERED -> message.detail.ifEmpty { "reçu" }
             ChatStatus.UNHEARD -> "aucune autre radio entendue"
             ChatStatus.FAILED -> "échec : ${message.detail}"
-            ChatStatus.UNKNOWN, ChatStatus.RECEIVED -> "état inconnu"
+            ChatStatus.UNKNOWN, ChatStatus.RECEIVED, ChatStatus.RECEIVING -> "état inconnu"
         }
         return "$at · $state"
     }

@@ -10,6 +10,7 @@ import com.atakmap.android.cot.CotMapComponent;
 import com.atakmap.android.pluginmeshtastic.meshtastic.AtakGateway;
 import com.atakmap.android.pluginmeshtastic.meshtastic.AtakMeshtasticBridge;
 import com.atakmap.android.pluginmeshtastic.meshtastic.MeshtasticManager;
+import com.atakmap.android.pluginmeshtastic.AtakSender;
 import com.atakmap.android.pluginmeshtastic.MeshtasticDropDownReceiver;
 import com.atakmap.android.ipc.AtakBroadcast;
 import com.atakmap.android.maps.MapView;
@@ -59,6 +60,7 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
     private AtakMeshtasticBridge meshtasticBridge;
     /** Set while the plugin runs. */
     private volatile AtakGateway gateway;
+    private AtakSender atakSender;
     private MeshtasticDropDownReceiver dropDownReceiver;
     private MapView mapView;
     
@@ -160,6 +162,10 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
             meshtasticBridge.initialize();
             if (mapView != null) gateway = meshtasticBridge.startChat(mapView, this);
             if (dropDownReceiver != null) dropDownReceiver.onChatStarted();
+            if (mapView != null) {
+                atakSender = new AtakSender(pluginContext, mapView, meshtasticBridge);
+                atakSender.start();
+            }
 
             // Attempt to auto-reconnect to previously connected device
             meshtasticBridge.attemptAutoReconnect();
@@ -184,6 +190,9 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
             dropDownReceiver.dispose();
         }
         
+        if (atakSender != null) atakSender.stop();
+        atakSender = null;
+
         // Stop Meshtastic service
         if (meshtasticBridge != null) {
             meshtasticBridge.shutdown();

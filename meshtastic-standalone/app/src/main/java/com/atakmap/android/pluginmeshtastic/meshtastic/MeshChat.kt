@@ -19,6 +19,8 @@ class MeshChat(
         fun nodeName(node: UInt): String?
         /** Channel on which this node was last heard. */
         fun nodeChannel(node: UInt): Int
+        /** Whether private messages to this node can be encrypted for it alone. */
+        fun hasKey(node: UInt): Boolean
         /** False for the roles that hardly ever tell the others their name (TAK, hidden). */
         fun announcesName(): Boolean
         fun channels(): List<ChannelProtos.Channel>
@@ -84,6 +86,10 @@ class MeshChat(
 
     fun nodeName(node: UInt): String =
         radio.nodeName(node)?.takeIf { it.isNotBlank() } ?: ChatText.nodeId(node)
+
+    /** The ATAK callsign behind a radio when there is only one, otherwise the radio's own name. */
+    @Synchronized
+    fun nameOfSender(node: UInt): String = usersByNode[node]?.values?.singleOrNull()?.callsign ?: nodeName(node)
 
     private class Author(val uid: String, val callsign: String, val text: String)
 
@@ -277,6 +283,22 @@ class MeshChat(
     private fun textAllowed(channel: Int): Boolean =
         options.allowPublic() || radio.channels().firstOrNull { it.index == channel }
             ?.let { ChannelKeys.protection(it, radio.channels()) == ChannelKeys.Protection.PRIVATE } ?: false
+
+    /** Channel on which to reach one radio. */
+    fun channelFor(node: UInt): Int = radio.nodeChannel(node)
+
+    /** Why photos and files must not go to this conversation, or null. */
+    fun fileRefusal(conversation: String): String? {
+        val node = ChatText.nodeFromId(conversation)
+        val channel = if (node != null) radio.nodeChannel(node) else channelOf(conversation) ?: return "Choisis un canal ou une personne."
+        return when {
+            node != null && radio.hasKey(node) || textAllowed(channel) -> null
+            node != null -> "Les deux radios n'ont pas encore échangé leurs clés, et leur canal est public : tout le monde " +
+                "pourrait le lire. Réessaie quand la personne aura été entendue."
+            else -> "Le canal « ${channelName(channel)} » est public : tout le monde pourrait le lire. " +
+                "Mets-lui une clé dans l'onglet Réglages."
+        }
+    }
 
     fun channelName(index: Int): String =
         radio.channels().firstOrNull { it.index == index }?.let { ChannelKeys.displayName(it) } ?: "Canal $index"

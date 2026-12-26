@@ -32,6 +32,27 @@ class ChatStoreTest {
         assertEquals("still in flight when ATAK closed", ChatStatus.UNKNOWN, read[2].status)
     }
 
+    @Test fun photosAreFoundAgainAfterARestart() {
+        val file = File(folder.root, "chat.txt")
+        ChatStore(file).apply {
+            add(message("a").copy(file = "/sdcard/atak/tools/meshtastic/a.webp", photo = true))
+            add(message("b", status = ChatStatus.RECEIVING).copy(detail = "40 %"))
+            close()
+        }
+        val read = ChatStore(file).conversation("c0")
+        assertEquals("/sdcard/atak/tools/meshtastic/a.webp", read[0].file)
+        assertTrue(read[0].photo)
+        assertEquals("its pieces are gone", ChatStatus.FAILED to "interrompu", read[1].status to read[1].detail)
+    }
+
+    /** What version 2.2 wrote. */
+    @Test fun historyOfTheFirstVersionIsKept() {
+        val file = File(folder.root, "chat.txt").apply { writeText("k1\tc0\t1000\t0\tr\tAlpha\tBonjour\t") }
+        val old = ChatStore(file).conversation("c0").single()
+        assertEquals("Bonjour", old.text)
+        assertEquals("", old.file)
+    }
+
     @Test fun damagedHistoryDoesNotStopTheChat() {
         val file = File(folder.root, "chat.txt").apply { writeText("n'importe quoi\n\t\t\t\n") }
         val store = ChatStore(file)
