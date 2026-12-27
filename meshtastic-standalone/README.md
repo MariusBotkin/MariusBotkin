@@ -1,6 +1,6 @@
 # pluginmeshtastic
 
-Version 2.3.2, modifiée en décembre 2026 à partir de la version 2.1 officielle :
+Version 2.4, modifiée en décembre 2026 à partir de la version 2.1 officielle :
 <https://github.com/meshtastic/pluginmeshtastic> (commit 123698f). Licence GPL-3.0, comme l'original.
 
 ## En français
@@ -9,10 +9,11 @@ Ce plugin relie ATAK 5.9.0 à une radio Meshtastic, en Bluetooth ou en USB, sans
 
 **Première mise en route**
 
-1. Onglet **Connexion** : « Par Bluetooth » puis touche ta radio, ou « Par USB ».
-2. Onglet **Réglages** : « Profil équipe », puis touche le canal principal pour lui donner une clé privée.
-3. Vérifie la liste « À appliquer », puis « Appliquer ». La radio redémarre et le plugin relit ce qu'elle a gardé.
-4. « Partager mes canaux » donne un lien à importer sur les autres radios (plugin ou application Meshtastic).
+1. Onglet **Radio** : « Chercher en Bluetooth » puis touche ta radio, ou « Câble USB ».
+2. Onglet **Réglages** : « Profil équipe », « Préparer », puis touche le canal principal pour lui donner une clé privée.
+3. L'ancienne valeur est barrée à côté de la nouvelle. « Appliquer » : la radio redémarre et le plugin relit ce
+   qu'elle a gardé.
+4. « Partager », sous les canaux, donne un lien à importer sur les autres radios (plugin ou application Meshtastic).
 
 Toutes les radios du groupe doivent avoir la même région, le même mode radio, le même nom de canal et la même clé.
 
@@ -23,9 +24,17 @@ Toutes les radios du groupe doivent avoir la même région, le même mode radio,
 - Les gens sans ATAK lisent ces messages dans l'application Meshtastic, et leurs réponses arrivent dans ATAK.
 - Par sécurité, rien n'est envoyé sur un canal public (sans clé privée), sauf si tu l'autorises dans Réglages.
 
+**Nœuds**
+
+- L'onglet **Nœuds** liste les radios entendues : quand, à quelle distance, leur batterie et la force du signal.
+- Une radio entendue par un relais n'a pas de force de signal, seulement le nombre de relais.
+- Les barres mesurent la marge au-dessus de la limite de ton mode radio. En « Long Fast », elles suivent la même
+  échelle que l'application Meshtastic ; dans les modes rapides, elles baissent plus tôt.
+- Touche une radio pour voir le détail, lui écrire ou la montrer sur la carte.
+
 **Photos et fichiers**
 
-- Onglet **Chat**, boutons **Photo** et **Fichier**. Ou, dans ATAK, « Envoyer » puis « Meshtastic ».
+- Onglet **Chat**, l'appareil photo et le trombone. Ou, dans ATAK, « Envoyer » puis « Meshtastic ».
 - Il faut cette version du plugin des deux côtés. Une radio sans ATAK ne voit ni les photos ni les fichiers.
 - La photo est réduite à 10 Ko au plus (5 Ko environ en « Long Fast ») et perd sa position GPS et sa date.
   Un fichier peut faire jusqu'à 30 Ko une fois compressé, moins dans les modes lents.
@@ -36,6 +45,7 @@ Toutes les radios du groupe doivent avoir la même région, le même mode radio,
 
 **Changements depuis la version 2.1**
 
+- Ajouté (2.4) : onglet Nœuds, et tout le panneau redessiné : Chat, Nœuds, Radio, Réglages.
 - Ajouté (2.3) : photos et petits fichiers par radio.
 - Ajouté (2.2) : onglet Chat, passerelle avec les utilisateurs sans ATAK, réglages de la radio, textes en français.
 - La connexion ne change plus les réglages de la radio (avant : région US imposée et limite légale coupée).
@@ -63,6 +73,8 @@ No standalone Meshtastic Android app required.
 ## Features
 
 - Direct BLE / USB-Serial PhoneAPI client (no IMeshService dependency)
+- Nodes tab: every radio heard, with SNR, RSSI, relays, distance, battery and last contact. The bars show the
+  margin above the SNR limit of the current preset
 - Chat tab: one conversation per channel or per radio, history kept, delivery status, unread count
 - Gateway between ATAK's own chat and plain Meshtastic text messages, for people without ATAK
 - Photos and small files, to a channel or one radio (port 256, 200-byte pieces, background priority).
@@ -89,10 +101,10 @@ Meshtastic Android app.
 ## Quick start
 
 1. Install the APK, enable the plugin in ATAK.
-2. Connexion tab → "Par Bluetooth" → pick your device.
-3. Réglages tab → "Profil équipe", give the primary channel a private key → "Appliquer".
+2. Radio tab → "Chercher en Bluetooth" → pick your device.
+3. Réglages tab → "Profil équipe", "Préparer", give the primary channel a private key → "Appliquer".
 4. The radio reboots and comes back; the plugin checks what it kept.
-5. "Partager mes canaux" gives a link to import on the other radios.
+5. "Partager" under the channels gives a link to import on the other radios.
 
 Radios that should talk to each other need the same region, preset, channel name and key.
 The first connection to a radio asks for its Bluetooth pairing PIN.
@@ -101,8 +113,8 @@ The first connection to a radio asks for its Bluetooth pairing PIN.
 
 Two switches on the Réglages tab, both off by default:
 
-- **Du réseau radio vers le serveur**: CoT received from the mesh is also sent to every connected TAK Server.
-- **Du serveur vers le réseau radio**: CoT received from a connected TAK Server is also sent out over the mesh.
+- **De la radio vers le serveur**: CoT received from the mesh is also sent to every connected TAK Server.
+- **Du serveur vers la radio**: CoT received from a connected TAK Server is also sent out over the mesh.
   There is no filtering, so a busy server can saturate a LoRa channel.
 
 A UID relayed in either direction is not relayed again for 10 seconds, which stops events
@@ -130,10 +142,10 @@ To pick up newer Meshtastic protobufs: `scripts/sync-protos.sh /path/to/protobuf
 
 - Android asks for a PIN: first connection to that radio. Enter the PIN shown on the radio's screen
   (or its fixed PIN, `123456` by default).
-- Stuck on "Connecting…": confirm the radio is on and not paired to the Meshtastic Android app or another client (BLE allows only one).
+- Stuck on "connexion…": confirm the radio is on and not paired to the Meshtastic Android app or another client (BLE allows only one).
 - Lockdown device wants a passphrase: the dialog appears the first time; the plugin caches it (encrypted) per BLE MAC after that.
   If you set a session length, the plugin asks again when it runs out instead of replaying the cached passphrase.
-- Nothing sends while "Status: locked": a locked device drops everything except the passphrase.
+- Nothing sends while the radio is locked: a locked device drops everything except the passphrase.
 - No Lockdown buttons on the Réglages tab: the firmware was not built with lockdown (stock builds are not),
   so the device never reports a lockdown state.
 - Phones don't see each other: both radios need the same channel name, key, region and preset.
@@ -146,3 +158,4 @@ To pick up newer Meshtastic protobufs: `scripts/sync-protos.sh /path/to/protobuf
 ## License
 
 GPL-3.0
+The panel uses the B612 typeface, SIL Open Font License 1.1 (`app/src/main/assets/fonts/B612-OFL.txt`).

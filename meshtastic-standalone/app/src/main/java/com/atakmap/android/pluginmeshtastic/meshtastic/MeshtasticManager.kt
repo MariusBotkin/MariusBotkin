@@ -1032,14 +1032,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         deviceNameUpdateCallback = callback
     }
 
-    // Callback fired whenever a Config response is received and cached. UI uses it to
-    // re-render fields like region/role after the device reboots post-reconfigure.
-    private var configUpdateCallback: (() -> Unit)? = null
-
-    fun setConfigUpdateCallback(callback: (() -> Unit)?) {
-        configUpdateCallback = callback
-    }
-    
     /**
      * Check if sessionkey config is available (indicates admin operations are supported)
      */
@@ -1158,7 +1150,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
                 }
             }
             // Poke the UI so cards reading getLoraConfig() / role / region pick up the new value.
-            configUpdateCallback?.invoke()
         } catch (e: Exception) {
             Log.e(TAG, "Error parsing Config: ${e.message}", e)
         }
@@ -1484,7 +1475,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
                 }
                 if (!gated) {
                     configReads.value++
-                    configUpdateCallback?.invoke()
                 }
             }
             
@@ -1849,7 +1839,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         val read = withTimeoutOrNull(RESTART_LIMIT_MS) { configReads.first { it > before && readSettings() != null } }
         val now = readSettings()
         if (read == null || now == null) {
-            return "La radio n'est pas revenue. Vérifie qu'elle est allumée, reconnecte-la puis appuie sur « Lire la radio »."
+            return "La radio n'est pas revenue. Vérifie qu'elle est allumée, reconnecte-la puis touche « Relire la radio »."
         }
         val left = new.settledIn(now).changesFrom(now)
         return when {

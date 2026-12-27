@@ -8,7 +8,7 @@
 
 buildscript {
 
-    ext.PLUGIN_VERSION = "2.3.2"
+    ext.PLUGIN_VERSION = "2.4"
     ext.ATAK_VERSION = "5.9.0"
 
     // Built from the two versions, not from git: tak.gov compiles a zip without its history, and

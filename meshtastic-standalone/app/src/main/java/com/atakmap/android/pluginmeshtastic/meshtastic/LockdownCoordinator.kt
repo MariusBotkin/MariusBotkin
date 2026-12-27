@@ -252,9 +252,9 @@ class LockdownCoordinator(
      */
     fun submitPassphrase(passphrase: String, boots: Int, hours: Int, sessionSeconds: Int): String? {
         validatePassphrase(passphrase)?.let { return it }
-        if (boots !in 0..MAX_BOOTS) return "Boots must be between 0 and $MAX_BOOTS"
-        if (hours < 0) return "Hours cannot be negative"
-        if (sessionSeconds < 0) return "Session length cannot be negative"
+        if (boots !in 0..MAX_BOOTS) return "Redémarrages : entre 0 et $MAX_BOOTS."
+        if (hours < 0) return "La durée en heures ne peut pas être négative."
+        if (sessionSeconds < 0) return "La durée d'une session ne peut pas être négative."
 
         val action = if (stableState is LockdownState.Disabled) LockdownAction.PROVISION else LockdownAction.UNLOCK
         pendingAction = action
@@ -323,8 +323,8 @@ class LockdownCoordinator(
         fun validatePassphrase(passphrase: String): String? {
             val bytes = passphrase.toByteArray(Charsets.UTF_8).size
             return when {
-                bytes < 1 -> "Passphrase cannot be empty"
-                bytes > MAX_PASSPHRASE_BYTES -> "Passphrase is $bytes bytes; the limit is $MAX_PASSPHRASE_BYTES"
+                bytes < 1 -> "Écris une phrase secrète."
+                bytes > MAX_PASSPHRASE_BYTES -> "Trop longue : $bytes sur $MAX_PASSPHRASE_BYTES permis, un accent compte double."
                 else -> null
             }
         }

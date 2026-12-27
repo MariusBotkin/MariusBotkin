@@ -44,6 +44,8 @@ class AtakMeshtasticBridge(
         private const val PREF_LAST_CONNECTION_TYPE = PREF_PREFIX + "last_connection_type"
         private const val PREF_LAST_BT_ADDRESS = PREF_PREFIX + "last_bluetooth_address"
         private const val PREF_LAST_BT_NAME = PREF_PREFIX + "last_bluetooth_name"
+        /** Followed by a Bluetooth address: the name of that radio. */
+        private const val DEVICE_NAME = PREF_PREFIX + "last_device_name_"
         private const val PREF_LAST_USB_PATH = PREF_PREFIX + "last_usb_path"
         private const val PREF_AUTO_RECONNECT = PREF_PREFIX + "auto_reconnect_enabled"
 
@@ -184,7 +186,6 @@ class AtakMeshtasticBridge(
     private val MESSAGE_CACHE_TIMEOUT = 30000L // 30 seconds
     
     // Reference to DropDownReceiver for UI updates
-    private var dropDownReceiver: Any? = null
     
     /**
      * Initialize the bridge and start the Meshtastic manager
@@ -209,11 +210,6 @@ class AtakMeshtasticBridge(
             updateStoredDeviceName(longName)
         }
 
-        // Poke the UI whenever a Config response is cached (region, role, etc.).
-        meshtasticManager?.setConfigUpdateCallback {
-            notifyConfigUpdated()
-        }
-        
         // Auto-connect if configured
         if (autoConnectBluetooth && bluetoothAddress != null) {
             connectBluetooth(bluetoothAddress!!)
@@ -243,60 +239,11 @@ class AtakMeshtasticBridge(
         Log.i(TAG, "Saved connection info: type=$type, address=$address")
     }
     
-    /**
-     * Set the DropDownReceiver reference for UI updates
-     */
-    fun setDropDownReceiver(receiver: Any) {
-        dropDownReceiver = receiver
-    }
-    
-    /**
-     * Update stored device name when NodeInfo is received
-     */
+    /** The radio said how it is called: remember it for the next time. */
     private fun updateStoredDeviceName(longName: String) {
-        Log.i(TAG, "Updating stored device name to: '$longName', bluetoothAddress: '$bluetoothAddress'")
-        
-        // Update the stored name for the current Bluetooth connection if available
-        if (bluetoothAddress != null) {
-            val prefKey = "plugin.meshtastic.last_device_name_$bluetoothAddress"
-            preferences.set(prefKey, longName)
-            Log.i(TAG, "Updated preference: $prefKey = $longName")
-            
-            // Notify the UI to refresh and show the updated name
-            notifyDeviceNameUpdated()
-        } else {
-            Log.w(TAG, "bluetoothAddress is null, cannot update stored device name")
-        }
-    }
-    
-    /** Notify the DropDownReceiver that fresh Config data was cached. */
-    private fun notifyConfigUpdated() {
-        dropDownReceiver?.let { receiver ->
-            try {
-                // Direct call: looking the method up by name fails once R8 renames it.
-                (receiver as? com.atakmap.android.pluginmeshtastic.MeshtasticDropDownReceiver)?.onConfigUpdated()
-            } catch (_: NoSuchMethodException) {
-                // Receiver doesn't care — silently skip.
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to notify DropDownReceiver of config update", e)
-            }
-        }
+        radioAddress()?.let { rememberName(it, longName) }
     }
 
-    /**
-     * Notify the DropDownReceiver that the device name has been updated
-     */
-    private fun notifyDeviceNameUpdated() {
-        dropDownReceiver?.let { receiver ->
-            try {
-                // Direct call: looking the method up by name fails once R8 renames it.
-                (receiver as? com.atakmap.android.pluginmeshtastic.MeshtasticDropDownReceiver)?.onDeviceNameUpdated()
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to notify DropDownReceiver of device name update", e)
-            }
-        }
-    }
-    
     /**
      * Attempt to reconnect to the last known Meshtastic device
      */
@@ -375,25 +322,6 @@ class AtakMeshtasticBridge(
     }
     
     /**
-     * Get information about the last connected device
-     */
-    fun getLastConnectionInfo(): String? {
-        val type = preferences.get(PREF_LAST_CONNECTION_TYPE, null as String?)
-        return when (type) {
-            CONNECTION_TYPE_BLUETOOTH -> {
-                val name = preferences.get(PREF_LAST_BT_NAME, null as String?)
-                val address = preferences.get(PREF_LAST_BT_ADDRESS, null as String?)
-                "Bluetooth: $name ($address)"
-            }
-            CONNECTION_TYPE_USB -> {
-                val path = preferences.get(PREF_LAST_USB_PATH, null as String?)
-                "USB: $path"
-            }
-            else -> null
-        }
-    }
-
-    /**
      * Shutdown the bridge and cleanup
      */
     fun shutdown() {
@@ -461,7 +389,7 @@ class AtakMeshtasticBridge(
      * @return null when sent, otherwise why the input was refused.
      */
     fun submitLockdownPassphrase(passphrase: String, boots: Int, hours: Int, sessionSeconds: Int): String? {
-        val coordinator = meshtasticManager?.lockdownCoordinator ?: return "Not connected"
+        val coordinator = meshtasticManager?.lockdownCoordinator ?: return "La radio n'est pas connectée."
         return coordinator.submitPassphrase(passphrase, boots, hours, sessionSeconds)
     }
 
@@ -470,7 +398,7 @@ class AtakMeshtasticBridge(
      * @return null when sent, otherwise why the input was refused.
      */
     fun disableLockdown(passphrase: String): String? {
-        val coordinator = meshtasticManager?.lockdownCoordinator ?: return "Not connected"
+        val coordinator = meshtasticManager?.lockdownCoordinator ?: return "La radio n'est pas connectée."
         return coordinator.disableLockdown(passphrase)
     }
 
@@ -731,6 +659,26 @@ class AtakMeshtasticBridge(
 
     /** A radio was chosen and the user did not disconnect it. */
     fun expectsRadio(): Boolean = autoConnectBluetooth || autoConnectUsb
+
+    /** The radio is on a cable rather than on Bluetooth. */
+    fun usesUsb(): Boolean = autoConnectUsb
+
+    /** Bluetooth address of the chosen radio. */
+    fun radioAddress(): String? = if (autoConnectBluetooth) bluetoothAddress else null
+
+    /** Name of the chosen radio, as far as it is known before the radio itself tells it. */
+    fun radioName(): String? = getMyNodeLongName()?.takeIf { isLinked() && it.isNotBlank() }
+        ?: radioAddress()?.let { preferences.get(DEVICE_NAME + it, null as String?) }
+
+    /** Remember how a radio is called, to show it the next time before the link is up. */
+    fun rememberName(address: String, name: String) {
+        preferences.set(DEVICE_NAME + address, name)
+    }
+
+    /** There is a link with the radio, even if it is still sending its settings. */
+    fun isLinked(): Boolean = getConnectionState().let {
+        it == MeshtasticManager.ConnectionState.CONNECTED || it == MeshtasticManager.ConnectionState.CONFIGURED
+    }
 
     fun getChannels(): List<com.geeksville.mesh.ChannelProtos.Channel> = meshtasticManager?.getChannels() ?: emptyList()
 
@@ -1126,27 +1074,6 @@ class AtakMeshtasticBridge(
     }
     
     
-    @JvmName("getMyNodeIdHex")
-    fun getMyNodeIdHex(): String? {
-        if (meshtasticManager == null) {
-            return null
-        }
-        
-        val nodeInfo = meshtasticManager?.getMyNodeInfo()
-        
-        return if (nodeInfo != null) {
-            try {
-                // Use the same format as the log message: 0x + hex (no leading zeros padding)
-                val hexValue = "0x${nodeInfo.myNodeNum.toString(16)}"
-                hexValue
-            } catch (e: Exception) {
-                Log.e(TAG, "Error formatting node ID: ${e.message}")
-                null
-            }
-        } else {
-            null
-        }
-    }
     
     /**
      * Get the current device's long name for display purposes

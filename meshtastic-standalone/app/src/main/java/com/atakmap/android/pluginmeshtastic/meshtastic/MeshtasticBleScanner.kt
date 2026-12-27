@@ -86,11 +86,11 @@ class MeshtasticBleScanner(private val context: Context) {
             super.onScanFailed(errorCode)
             Log.e(TAG, "Scan failed with error code: $errorCode")
             _scanError.value = when (errorCode) {
-                SCAN_FAILED_ALREADY_STARTED -> "Scan already in progress"
-                SCAN_FAILED_APPLICATION_REGISTRATION_FAILED -> "App registration failed"
-                SCAN_FAILED_INTERNAL_ERROR -> "Internal error"
-                SCAN_FAILED_FEATURE_UNSUPPORTED -> "BLE not supported"
-                else -> "Unknown error: $errorCode"
+                SCAN_FAILED_ALREADY_STARTED -> "Une recherche est déjà en cours."
+                SCAN_FAILED_APPLICATION_REGISTRATION_FAILED -> "Android a refusé la recherche Bluetooth. Éteins puis rallume le Bluetooth."
+                SCAN_FAILED_INTERNAL_ERROR -> "La recherche Bluetooth a échoué. Éteins puis rallume le Bluetooth."
+                SCAN_FAILED_FEATURE_UNSUPPORTED -> "Ce téléphone n'a pas le Bluetooth basse énergie."
+                else -> "La recherche Bluetooth a échoué (erreur $errorCode)."
             }
             stopScan()
         }
@@ -153,12 +153,12 @@ class MeshtasticBleScanner(private val context: Context) {
         }
         
         if (!isBluetoothEnabled()) {
-            _scanError.value = "Bluetooth is disabled"
+            _scanError.value = "Active le Bluetooth."
             return
         }
         
         if (!hasRequiredPermissions()) {
-            _scanError.value = "Missing required permissions"
+            _scanError.value = "ATAK n'a pas l'autorisation Bluetooth."
             return
         }
         
@@ -166,7 +166,7 @@ class MeshtasticBleScanner(private val context: Context) {
             bluetoothLeScanner = bluetoothAdapter?.bluetoothLeScanner
             
             if (bluetoothLeScanner == null) {
-                _scanError.value = "BLE scanner not available"
+                _scanError.value = "Active le Bluetooth."
                 return
             }
             
@@ -214,11 +214,11 @@ class MeshtasticBleScanner(private val context: Context) {
             
         } catch (e: SecurityException) {
             Log.e(TAG, "Security exception during scan", e)
-            _scanError.value = "Permission denied: ${e.message}"
+            _scanError.value = "ATAK n'a pas l'autorisation Bluetooth."
             stopScan()
         } catch (e: Exception) {
             Log.e(TAG, "Error starting scan", e)
-            _scanError.value = "Scan error: ${e.message}"
+            _scanError.value = "La recherche Bluetooth a échoué."
             stopScan()
         }
     }
@@ -262,7 +262,7 @@ class MeshtasticBleScanner(private val context: Context) {
         val deviceName = try {
             device.name ?: scanRecord?.deviceName
         } catch (e: SecurityException) {
-            "Unknown Device"
+            "Appareil inconnu"
         }
         
         val nameMatchesMeshtastic = deviceName?.let { name ->
@@ -276,7 +276,7 @@ class MeshtasticBleScanner(private val context: Context) {
         // Create or update device entry
         val meshtasticDevice = MeshtasticDevice(
             address = device.address,
-            name = deviceName ?: "Unknown (${device.address})",
+            name = deviceName ?: "Appareil inconnu (${device.address})",
             rssi = rssi,
             isMeshtastic = isMeshtastic
         )

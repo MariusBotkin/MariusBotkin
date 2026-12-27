@@ -17,6 +17,7 @@ import com.atakmap.android.pluginmeshtastic.meshtastic.ChatMessage
 import com.atakmap.android.pluginmeshtastic.meshtastic.ChatText
 import com.atakmap.android.pluginmeshtastic.meshtastic.MeshChat
 import com.atakmap.android.pluginmeshtastic.meshtastic.MeshFiles
+import com.atakmap.android.pluginmeshtastic.meshtastic.RadioPace
 import com.atakmap.android.pluginmeshtastic.meshtastic.SharedFile
 import com.atakmap.android.util.FileProviderHelper
 import com.atakmap.coremap.filesystem.FileSystemUtils
@@ -85,12 +86,11 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
 
     private fun pickConversation(onPick: (String) -> Unit) {
         val chat = bridge.chat ?: return
-        val me = bridge.getMyNodeInfo()?.myNodeNum
         val channels = bridge.getChannels().filter { it.role != Channel.Role.DISABLED }
-            .map { ("Canal ${chat.channelName(it.index)}, tout le monde") to { onPick(MeshChat.channelConversation(it.index)) } }
-        val people = bridge.getNodes().filter { it.id != me && it.user?.isUnmessagable != true }.sortedByDescending { it.lastHeard }
-            .map { "${chat.nameOfSender(it.id)}  (${it.shortName.ifBlank { "?" }})" to { onPick(ChatText.nodeId(it.id)) } }
-        ui.menu("Envoyer par Meshtastic à…", channels + people)
+            .map { Choice("Canal ${chat.channelName(it.index)}", "tout le monde") { onPick(MeshChat.channelConversation(it.index)) } }
+        val people = bridge.people().filter { it.info.user?.isUnmessagable != true }
+            .map { Choice(it.name, it.ago()) { onPick(ChatText.nodeId(it.id)) } }
+        ui.menuOf("Envoyer par Meshtastic à…", channels + people)
     }
 
     // ---- Checking and confirming ----------------------------------------------------
@@ -134,12 +134,14 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
                 ui.inform("Envoi impossible", problem ?: "")
                 return@background
             }
-            val to = nameOf(conversation)
-            val text = (if (file.photo) "" else SharedFile.cleanName(file.name) + "\n\n") +
-                "Pour : $to\n${MeshFiles.kilobytes(size)} à envoyer, ${MeshFiles.duration(files.secondsFor(conversation, size))} si tout passe bien.\n\n" +
-                "Visible seulement par ceux qui ont cette version du plugin."
+            val pieces = RadioPace.pieces(size)
+            val text = (if (file.photo) "" else SharedFile.cleanName(file.name) + "\n") +
+                "${MeshFiles.kilobytes(size)}, soit $pieces morceau${if (pieces > 1) "x" else ""} et " +
+                "${MeshFiles.duration(files.secondsFor(conversation, size))}. Seuls ceux qui ont ce plugin " +
+                (if (file.photo) "la verront." else "le recevront.")
             val picture = if (file.photo) Photos.read({ file.bytes.inputStream() }, 800) else null
-            ui.confirmPicture(if (file.photo) "Envoyer cette photo ?" else "Envoyer ce fichier ?", picture, text, "Envoyer") {
+            ui.confirmPicture("Envoyer ${nameOf(conversation)} ?", picture, text,
+                if (file.photo) "Envoyer la photo" else "Envoyer le fichier") {
                 val refusal = files.send(conversation, file)
                 if (refusal != null) ui.inform("Envoi impossible", refusal)
                 else Toast.makeText(atak, "Envoi commencé. Tu peux le suivre dans Meshtastic, onglet Chat.", Toast.LENGTH_LONG).show()
@@ -147,10 +149,12 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
         }
     }
 
+    /** "sur le canal TAK" or "à Bravo". */
     private fun nameOf(conversation: String): String {
-        val chat = bridge.chat ?: return conversation
-        val channel = MeshChat.channelOf(conversation) ?: return ChatText.nodeFromId(conversation)?.let { chat.nameOfSender(it) } ?: conversation
-        return "canal ${chat.channelName(channel)}"
+        val chat = bridge.chat ?: return "à $conversation"
+        val channel = MeshChat.channelOf(conversation)
+            ?: return "à " + (ChatText.nodeFromId(conversation)?.let { chat.nameOfSender(it) } ?: conversation)
+        return "sur le canal ${chat.channelName(channel)}"
     }
 
     // ---- What was received ----------------------------------------------------------

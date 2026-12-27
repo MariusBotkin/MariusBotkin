@@ -4,23 +4,33 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
+import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextWatcher
+import android.text.style.ImageSpan
 import android.util.LruCache
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.inputmethod.EditorInfo
+import android.widget.AbsListView
 import android.widget.BaseAdapter
-import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.TextView
 import com.atakmap.android.pluginmeshtastic.meshtastic.AtakMeshtasticBridge
+import com.atakmap.android.pluginmeshtastic.meshtastic.ChatLine
 import com.atakmap.android.pluginmeshtastic.meshtastic.ChatMessage
 import com.atakmap.android.pluginmeshtastic.meshtastic.ChatStatus
 import com.atakmap.android.pluginmeshtastic.meshtastic.ChatStore
 import com.atakmap.android.pluginmeshtastic.meshtastic.ChatText
 import com.atakmap.android.pluginmeshtastic.meshtastic.MeshChat
+import com.atakmap.android.pluginmeshtastic.meshtastic.TeamColors
 import com.atakmap.android.pluginmeshtastic.plugin.R
 import com.geeksville.mesh.ChannelProtos.Channel
 import java.io.File
@@ -28,34 +38,86 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** The Chat tab. */
-class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMeshtasticBridge,
-               private val onUnread: Unread) : ChatStore.Listener {
-    fun interface Unread { fun onUnread(count: Int) }
-
-    private val ui = PaneViews(root.context, dialogContext)
-    private val share = FileShare(ui, dialogContext, bridge)
+/** The Chat tab: one conversation, written like the traffic log of a radio operator. */
+class ChatPane(private val ui: PaneViews, atak: Context, private val bridge: AtakMeshtasticBridge,
+               private val onUnread: (Int) -> Unit) : Page, ChatStore.Listener {
+    private val share = FileShare(ui, atak, bridge)
     private val handler = Handler(Looper.getMainLooper())
-    private val picker: Button = root.part(R.id.chat_conversation)
-    private val hint: TextView = root.part(R.id.chat_hint)
-    private val list: ListView = root.part(R.id.chat_messages)
-    private val input: EditText = root.part(R.id.chat_input)
+    private val title = ui.label("", 15f, PaneViews.TEXT, true)
+    private val side = ui.label("", 12.5f, PaneViews.DIM)
+    private val list = ListView(ui.context)
+    private val problem = ui.label("", 13f, PaneViews.BAD)
+    private val input = EditText(ui.context)
     private val adapter = Messages()
+    override val view: View = build()
 
     private var conversation = MeshChat.channelConversation(bridge.chatOptions.gatewayChannel())
     private var shown = false
-    private val refresh = Runnable { refresh() }
+    private var ticks = 0
+    private val changed = Runnable { draw() }
 
-    init {
+    private fun build(): View {
+        val page = ui.column()
+        val head = ui.line()
+        head.background = ui.touchable(ui.ruled(PaneViews.STRONG_RULE))
+        head.setPadding(ui.dp(PaneViews.SIDE), 0, ui.dp(PaneViews.SIDE), 0)
+        title.isSingleLine = true
+        title.compoundDrawablePadding = ui.dp(5)
+        title.setCompoundDrawables(null, null, ui.icon(R.drawable.ic_down), null)
+        head.addView(title, ui.wrap())
+        side.gravity = Gravity.END
+        side.isSingleLine = true
+        head.addView(side, ui.share(1f).apply { leftMargin = ui.dp(10) })
+        head.contentDescription = "Changer de conversation"
+        head.setOnClickListener { pickConversation() }
+        page.addView(head, ui.across(ui.dp(38)))
+
+        list.divider = null
+        list.dividerHeight = 0
+        list.isStackFromBottom = true
+        list.transcriptMode = AbsListView.TRANSCRIPT_MODE_NORMAL
+        list.selector = ui.touchable(null)
+        list.isDrawSelectorOnTop = true
         list.adapter = adapter
-        list.setOnItemClickListener { _, _, position, _ -> onMessageTapped(adapter.getItem(position)) }
-        picker.setOnClickListener { pickConversation() }
-        root.part<Button>(R.id.chat_send).setOnClickListener { send() }
-        root.part<Button>(R.id.chat_photo).setOnClickListener {
+        list.setOnItemClickListener { _, _, position, _ -> onMessageTapped(adapter.getItem(position).message) }
+        page.addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        problem.show(false)
+        problem.setBackgroundColor(PaneViews.BAR)
+        problem.setPadding(ui.dp(PaneViews.SIDE), ui.dp(8), ui.dp(PaneViews.SIDE), 0)
+        page.addView(problem, ui.across())
+        page.addView(inputBar(), ui.across())
+        return page
+    }
+
+    private fun inputBar(): View {
+        val bar = ui.line()
+        bar.setBackgroundColor(PaneViews.BAR)
+        bar.addView(ui.iconButton(R.drawable.ic_camera, "Envoyer une photo") {
             ui.menu("Envoyer une photo", listOf("Prendre une photo" to { share.takePhoto(conversation) },
                 "Choisir une photo" to { share.pickPhoto(conversation) }))
-        }
-        root.part<Button>(R.id.chat_file).setOnClickListener { share.pickFile(conversation) }
+        }, LinearLayout.LayoutParams(ui.dp(46), ui.dp(48)))
+        bar.addView(ui.iconButton(R.drawable.ic_clip, "Envoyer un fichier") { share.pickFile(conversation) },
+            LinearLayout.LayoutParams(ui.dp(42), ui.dp(48)))
+        input.hint = "Message"
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        input.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        input.maxLines = 4
+        input.typeface = ui.regular
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        input.setTextColor(PaneViews.TEXT)
+        input.setHintTextColor(PaneViews.DIM)
+        input.background = null
+        input.setPadding(ui.dp(4), ui.dp(8), ui.dp(8), ui.dp(9))
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) = problem.show(false)
+        })
+        bar.addView(input, ui.share(1f))
+        bar.addView(ui.primary("Envoyer") { send() }.apply { minHeight = ui.dp(40); minimumHeight = ui.dp(40) },
+            ui.wrap().apply { setMargins(0, ui.dp(5), ui.dp(6), ui.dp(5)) })
+        return bar
     }
 
     /** The chat exists only while the plugin runs; called each time it starts. */
@@ -64,39 +126,70 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
         onChatChanged()
     }
 
-    fun setShown(value: Boolean) {
-        shown = value
-        bridge.chat?.store?.visible = if (value) conversation else null
-        if (value) {
+    fun choose(id: String) {
+        conversation = id
+        problem.show(false)
+        if (shown) setShown(true)
+    }
+
+    override fun setShown(shown: Boolean) {
+        this.shown = shown
+        bridge.chat?.store?.visible = if (shown) conversation else null
+        if (shown) {
             bridge.clearChatNotification(conversation)
-            refresh()
+            draw()
         }
     }
 
-    fun open(id: String) {
-        conversation = id
-        setShown(true)
-    }
-
     override fun onChatChanged() {
-        handler.removeCallbacks(refresh)
-        handler.post(refresh)
+        handler.removeCallbacks(changed)
+        handler.post(changed)
     }
 
-    fun refresh() {
+    override fun refresh() {
+        // Names, team colours and dates change without a message.
+        if (++ticks % 10 == 0) draw() else drawHead()
+    }
+
+    private fun draw() {
         val chat = bridge.chat ?: return
-        onUnread.onUnread(chat.store.unreadTotal())
+        onUnread(chat.store.unreadTotal())
         if (!shown) return
+        drawHead()
+        val now = System.currentTimeMillis()
+        val teams = HashMap<String, Int>()
+        var previous: Long? = null
+        adapter.update(chat.store.conversation(conversation).map { message ->
+            val day = ChatLine.day(previous, message.time, now)
+            previous = message.time
+            val file = if (message.file.isEmpty()) null else File(message.file)
+            Line(message, day, if (message.mine) PaneViews.WHITE else teams.getOrPut(message.author) { TeamColors.of(chat.teamOf(message.author)) },
+                file?.let { if (it.isFile) it.length() else null })
+        })
+    }
+
+    private fun drawHead() {
+        val chat = bridge.chat ?: return
+        title.say(nameOf(conversation))
         val others = chat.store.unreadTotal() - chat.store.unread(conversation)
-        picker.text = nameOf(conversation) + "  ▾" + if (others > 0) "   ($others non lus ailleurs)" else ""
-        hint.text = hintFor(chat)
-        adapter.update(chat.store.conversation(conversation))
+        side.say(if (others > 0) "$others non lu${if (others > 1) "s" else ""} ailleurs" else shortHint(chat))
+        side.setTextColor(if (others > 0) PaneViews.TEXT else PaneViews.DIM)
     }
 
     private fun nameOf(id: String): String {
         val chat = bridge.chat ?: return id
-        val channel = MeshChat.channelOf(id) ?: return ChatText.nodeFromId(id)?.let { chat.nodeName(it) } ?: id
+        val channel = MeshChat.channelOf(id) ?: return ChatText.nodeFromId(id)?.let { chat.nameOfSender(it) } ?: id
         return "Canal ${chat.channelName(channel)}"
+    }
+
+    private fun shortHint(chat: MeshChat): String {
+        if (!bridge.isRadioReady()) return "lecture seule, pas de radio"
+        val channel = MeshChat.channelOf(conversation) ?: return "message privé"
+        return when {
+            channel != chat.gatewayChannel -> "non relié à ATAK"
+            bridge.chatOptions.mode() == MeshChat.Mode.TAK -> "relié, ATAK seulement"
+            else -> "relié à ATAK"
+        }
     }
 
     private fun hintFor(chat: MeshChat): String {
@@ -112,8 +205,11 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
 
     private fun send() {
         val chat = bridge.chat ?: return
-        val problem = chat.sendFromTab(conversation, input.text.toString())
-        if (problem == null) input.setText("") else input.error = problem
+        val refusal = chat.sendFromTab(conversation, input.text.toString())
+        if (refusal == null) input.setText("") else {
+            problem.text = refusal
+            problem.show(true)
+        }
     }
 
     private fun pickConversation() {
@@ -121,28 +217,25 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
         val channels = bridge.getChannels().filter { it.role != Channel.Role.DISABLED }
             .map { MeshChat.channelConversation(it.index) }
         val known = chat.store.conversations()
-        val ids = (channels + known.filter { MeshChat.channelOf(it) != null } + known).distinct()
+        val ids = (channels + known.filter { MeshChat.channelOf(it) != null } + known + conversation).distinct()
         val items = ids.map { id ->
             val unread = chat.store.unread(id)
-            val linked = MeshChat.channelOf(id) == chat.gatewayChannel
-            (nameOf(id) + (if (linked) "  (relié à ATAK)" else "") + (if (unread > 0) "  • $unread" else "")) to { open(id) }
+            val notes = listOfNotNull(
+                if (unread > 0) "$unread non lu${if (unread > 1) "s" else ""}" else null,
+                if (MeshChat.channelOf(id) == chat.gatewayChannel) "relié à ATAK" else null)
+            Choice(nameOf(id), notes.joinToString(", "), id == conversation) { choose(id) }
         }
-        ui.menu("Conversations", items + ("Écrire à quelqu'un…" to { pickPerson() }) +
-            ("Effacer « ${nameOf(conversation)} »" to { confirmClear() }))
+        ui.menuOf("Conversations", items + Choice("Écrire à quelqu'un…") { pickPerson() } +
+            Choice("Effacer « ${nameOf(conversation)} »") { confirmClear() }, hintFor(chat))
     }
 
     private fun pickPerson() {
-        val me = bridge.getMyNodeInfo()?.myNodeNum
-        val people = bridge.getNodes().filter { it.id != me && it.user?.isUnmessagable != true }
-            .sortedByDescending { it.lastHeard }
+        val people = bridge.people().filter { it.info.user?.isUnmessagable != true }
         if (people.isEmpty()) {
             ui.inform("Écrire à quelqu'un", "Aucune autre radio n'a encore été entendue.")
             return
         }
-        ui.menu("Écrire à…", people.map { node ->
-            val name = node.longName.ifBlank { ChatText.nodeId(node.id) }
-            "$name  (${node.shortName.ifBlank { "?" }})" to { open(ChatText.nodeId(node.id)) }
-        })
+        ui.menuOf("Écrire à…", people.map { Choice(it.name, it.ago()) { choose(ChatText.nodeId(it.id)) } })
     }
 
     private fun confirmClear() = ui.confirm("Effacer la conversation ?",
@@ -190,29 +283,24 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
 
     /** Small versions of the photos in the list. */
     private val thumbnails = object : LruCache<String, Bitmap>(30) {
-        override fun create(path: String): Bitmap? = Photos.read({ File(path).inputStream() }, 400)
+        override fun create(path: String): Bitmap? = Photos.read({ File(path).inputStream() }, 500)
     }
 
-    private fun showPhoto(view: ImageView, message: ChatMessage): Boolean {
-        val picture = if (message.photo && message.file.isNotEmpty()) thumbnails.get(message.file) else null
-        view.show(picture != null)
-        view.setImageBitmap(picture)
-        if (picture == null) return false
-        val scale = minOf(ui.dp(220) / picture.width.toFloat(), ui.dp(220) / picture.height.toFloat())
-        view.layoutParams = LinearLayout.LayoutParams((picture.width * scale).toInt(), (picture.height * scale).toInt())
-            .apply { bottomMargin = ui.dp(4) }
-        return true
-    }
+    /** [day] stands above the first message of a day; [size] is that of the file, null when it is gone. */
+    private data class Line(val message: ChatMessage, val day: String?, val color: Int, val size: Long?)
 
     private inner class Messages : BaseAdapter() {
-        private var items: List<ChatMessage> = emptyList()
+        private var items: List<Line> = emptyList()
 
-        fun update(messages: List<ChatMessage>) {
-            if (messages == items) return
-            val added = messages.size > items.size
-            items = messages
+        fun update(lines: List<Line>) {
+            if (lines == items) return
+            val old = items
+            items = lines
+            // Somebody reading further up is left there, unless the new message is their own.
+            val follow = lines.size > old.size && (old.isEmpty() || lines.last().message.mine || list.lastVisiblePosition >= old.size - 1)
+            val other = old.firstOrNull()?.message?.conversation != lines.firstOrNull()?.message?.conversation
             notifyDataSetChanged()
-            if (added) list.post { list.setSelection(items.size - 1) }
+            if (follow || other) list.post { list.setSelection(items.size - 1) }
         }
 
         override fun getCount() = items.size
@@ -220,67 +308,85 @@ class ChatPane(root: View, dialogContext: Context, private val bridge: AtakMesht
         override fun getItemId(position: Int) = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val row = convertView as? LinearLayout ?: newRow()
-            val bubble = row.getChildAt(0) as LinearLayout
-            val message = items[position]
-            row.gravity = if (message.mine) Gravity.END else Gravity.START
-            bubble.setBackgroundColor(if (message.mine) 0xFF0B3D6B.toInt() else PaneViews.CARD)
-            val photo = showPhoto(bubble.getChildAt(0) as ImageView, message)
-            val body = bubble.getChildAt(1) as TextView
-            body.show(!photo)
-            body.text = when {
-                message.file.isEmpty() -> message.text
-                message.photo -> "Photo effacée du téléphone"
-                else -> "📄 ${message.text}"
-            }
-            val foot = bubble.getChildAt(2) as TextView
-            foot.text = footer(message)
-            foot.setTextColor(when (message.status) {
-                ChatStatus.FAILED -> PaneViews.RED
-                ChatStatus.UNHEARD -> PaneViews.ORANGE
-                ChatStatus.DELIVERED, ChatStatus.RELAYED -> PaneViews.GREEN
-                else -> PaneViews.GREY
-            })
-            return row
-        }
-
-        private fun newRow(): LinearLayout {
-            val row = LinearLayout(ui.context)
-            row.setPadding(0, ui.dp(3), 0, ui.dp(3))
-            val bubble = LinearLayout(ui.context)
-            bubble.orientation = LinearLayout.VERTICAL
-            bubble.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(2))
-            bubble.addView(ImageView(ui.context))
-            ui.text(bubble, "", 15f, PaneViews.WHITE).setPadding(0, 0, 0, ui.dp(2))
-            ui.text(bubble, "", 11f)
-            row.addView(bubble, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val row = convertView as? Row ?: Row()
+            row.draw(items[position])
             return row
         }
     }
 
-    private val time = SimpleDateFormat("HH:mm", Locale.FRANCE)
-    private val dayAndTime = SimpleDateFormat("dd/MM HH:mm", Locale.FRANCE)
+    private val clock = SimpleDateFormat("HH:mm", Locale.FRANCE)
 
-    private fun footer(message: ChatMessage): String {
-        val date = Date(message.time)
-        val sameDay = System.currentTimeMillis() - message.time < 12 * 3600 * 1000L
-        val at = (if (sameDay) time else dayAndTime).format(date)
-        if (!message.mine) return "${message.author} · $at" + when (message.status) {
-            ChatStatus.RECEIVING -> " · réception ${message.detail}"
-            ChatStatus.FAILED -> " · ${message.detail}"
-            else -> ""
+    private inner class Row : LinearLayout(ui.context) {
+        private val day = ui.label("", 12.5f, PaneViews.DIM, true)
+        private val time = ui.label("", 13f, PaneViews.TIME)
+        private val body = ui.label("", 15f)
+        private val picture = ImageView(ui.context)
+        private val strip = PieceStrip(ui.context)
+        private val under = ui.label("", 12.5f)
+        private val line = ui.line()
+
+        init {
+            orientation = VERTICAL
+            day.background = ui.ruled()
+            day.setPadding(ui.dp(PaneViews.SIDE), ui.dp(13), ui.dp(PaneViews.SIDE), ui.dp(6))
+            addView(day, ui.across())
+            line.gravity = Gravity.TOP
+            line.addView(time, LinearLayout.LayoutParams(ui.dp(48), LinearLayout.LayoutParams.WRAP_CONTENT))
+            val column = ui.column()
+            column.addView(body, ui.across())
+            column.baselineAlignedChildIndex = 0
+            picture.scaleType = ImageView.ScaleType.CENTER_CROP
+            column.addView(picture, ui.across(ui.dp(98)).apply { topMargin = ui.dp(5) })
+            column.addView(strip, ui.across().apply { topMargin = ui.dp(6) })
+            column.addView(under, ui.across().apply { topMargin = ui.dp(2) })
+            line.addView(column, ui.share(1f))
+            addView(line, ui.across())
         }
-        val state = when (message.status) {
-            ChatStatus.WAITING -> if (message.detail.isEmpty()) "envoi…" else "envoi ${message.detail}"
-            ChatStatus.SENT -> "envoyé"
-            ChatStatus.RELAYED -> if (MeshChat.channelOf(message.conversation) != null) "entendu par une autre radio"
-                else "relayé, réception pas encore confirmée"
-            ChatStatus.DELIVERED -> message.detail.ifEmpty { "reçu" }
-            ChatStatus.UNHEARD -> "aucune autre radio entendue"
-            ChatStatus.FAILED -> "échec : ${message.detail}"
-            ChatStatus.UNKNOWN, ChatStatus.RECEIVED, ChatStatus.RECEIVING -> "état inconnu"
+
+        fun draw(item: Line) {
+            val message = item.message
+            day.show(item.day != null)
+            day.text = item.day?.replaceFirstChar { it.uppercase(Locale.FRANCE) }
+            line.background = ui.ruled(fill = if (message.mine) PaneViews.MINE else PaneViews.BACK)
+            line.setPadding(ui.dp(PaneViews.SIDE), ui.dp(7), ui.dp(PaneViews.SIDE), ui.dp(8))
+            time.text = clock.format(Date(message.time))
+
+            val photo = if (message.photo && item.size != null) thumbnails.get(message.file) else null
+            picture.show(photo != null)
+            picture.setImageBitmap(photo)
+            picture.contentDescription = if (photo != null) "Photo" else null
+
+            val text = SpannableStringBuilder()
+            ui.span(text, if (message.mine) "Moi" else message.author, true, item.color)
+            when {
+                photo != null -> {}
+                message.photo -> text.append(" photo")
+                message.file.isNotEmpty() -> {
+                    text.append(" ")
+                    val at = text.length
+                    text.append(" ")
+                    text.setSpan(ImageSpan(ui.icon(R.drawable.ic_document), ImageSpan.ALIGN_BASELINE), at, at + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    text.append(" ").append(message.text)
+                }
+                message.status == ChatStatus.RECEIVING -> text.append(" photo ou fichier en route")
+                else -> text.append(" ").append(message.text)
+            }
+            body.text = text
+
+            val pieces = if (message.status == ChatStatus.RECEIVING) bridge.files?.pieces(message) else null
+            strip.show(pieces != null)
+            if (pieces != null) strip.pieces = pieces
+
+            val state = ChatLine.under(message, item.size)
+            under.show(state != null)
+            if (state != null) {
+                under.text = state.text
+                under.setTextColor(when (state.tone) {
+                    ChatLine.Tone.PLAIN -> PaneViews.DIM
+                    ChatLine.Tone.WARNING -> PaneViews.WARNING
+                    ChatLine.Tone.BAD -> PaneViews.BAD
+                })
+            }
         }
-        return "$at · $state"
     }
 }

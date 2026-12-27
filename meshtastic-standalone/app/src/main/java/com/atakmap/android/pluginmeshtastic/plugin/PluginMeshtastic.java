@@ -140,9 +140,6 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
             if (mapView != null) {
                 Log.i(TAG, "Creating dropdown receiver in onStart");
                 dropDownReceiver = new MeshtasticDropDownReceiver(mapView, pluginContext, meshtasticBridge);
-                
-                // Set the receiver reference in the bridge for UI updates
-                meshtasticBridge.setDropDownReceiver(dropDownReceiver);
             } else {
                 Log.w(TAG, "MapView still null in onStart, cannot create dropdown receiver");
             }
