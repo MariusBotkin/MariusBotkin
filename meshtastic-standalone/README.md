@@ -1,6 +1,6 @@
 # pluginmeshtastic
 
-Version 2.3.1, modifiée en décembre 2026 à partir de la version 2.1 officielle :
+Version 2.3.2, modifiée en décembre 2026 à partir de la version 2.1 officielle :
 <https://github.com/meshtastic/pluginmeshtastic> (commit 123698f). Licence GPL-3.0, comme l'original.
 
 ## En français

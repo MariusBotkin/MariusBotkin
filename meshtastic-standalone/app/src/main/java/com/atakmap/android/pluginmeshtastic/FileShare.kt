@@ -22,7 +22,6 @@ import com.atakmap.android.util.FileProviderHelper
 import com.atakmap.coremap.filesystem.FileSystemUtils
 import com.geeksville.mesh.ChannelProtos.Channel
 import java.io.File
-import java.io.IOException
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -39,9 +38,11 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
         if (refused(conversation, photo = true)) return
         val picture = File(FileSystemUtils.getItem("tmp").apply { mkdirs() }, "meshtastic-photo.jpg")
         picture.delete()
-        val camera = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
-            .putExtra(MediaStore.EXTRA_OUTPUT, FileProviderHelper.fromFile(atak, picture))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val camera = {
+            Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                .putExtra(MediaStore.EXTRA_OUTPUT, FileProviderHelper.fromFile(atak, picture))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
         launch(camera, "Impossible d'ouvrir l'appareil photo. Prends la photo avant, puis choisis « Choisir une photo ».") {
             if (picture.length() == 0L) say("L'appareil photo n'a rendu aucune image.")
             else preparePhoto(conversation, { picture.inputStream() }) { picture.delete() }
@@ -50,18 +51,20 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
 
     fun pickPhoto(conversation: String) {
         if (refused(conversation, photo = true)) return
-        launch(chooser("image/*"), NO_CHOOSER) { uri ->
+        launch({ chooser("image/*") }, NO_CHOOSER) { uri ->
             if (uri != null) preparePhoto(conversation, { atak.contentResolver.openInputStream(uri) })
         }
     }
 
     fun pickFile(conversation: String) {
         if (refused(conversation, photo = false)) return
-        launch(chooser("*/*"), NO_CHOOSER) { uri ->
+        launch({ chooser("*/*") }, NO_CHOOSER) { uri ->
             if (uri == null) return@launch
             val source = Photos.Source { atak.contentResolver.openInputStream(uri) }
-            if (atak.contentResolver.getType(uri)?.startsWith("image/") == true) preparePhoto(conversation, source)
-            else prepareFile(conversation, nameOf(uri), source)
+            background({ (atak.contentResolver.getType(uri)?.startsWith("image/") == true) to nameOf(uri) }) { kind ->
+                if (kind?.first == true) preparePhoto(conversation, source)
+                else prepareFile(conversation, kind?.second ?: "fichier", source)
+            }
         }
     }
 
@@ -74,8 +77,8 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
         pickConversation { conversation ->
             val source = Photos.Source { file.inputStream() }
             background({ Photos.read(source, 64) != null }) { picture ->
-                if (refused(conversation, picture)) return@background
-                if (picture) preparePhoto(conversation, source, onSent) else prepareFile(conversation, file.name, source, onSent)
+                if (refused(conversation, picture == true)) return@background
+                if (picture == true) preparePhoto(conversation, source, onSent) else prepareFile(conversation, file.name, source, onSent)
             }
         }
     }
@@ -126,8 +129,9 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
     private fun confirm(conversation: String, file: SharedFile) {
         val files = files ?: return
         background({ file.pack().size }) { size ->
-            files.problem(conversation, file)?.let {
-                ui.inform("Envoi impossible", it)
+            val problem = if (size == null) "Ce fichier n'a pas pu être préparé." else files.problem(conversation, file)
+            if (size == null || problem != null) {
+                ui.inform("Envoi impossible", problem ?: "")
                 return@background
             }
             val to = nameOf(conversation)
@@ -136,8 +140,8 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
                 "Visible seulement par ceux qui ont cette version du plugin."
             val picture = if (file.photo) Photos.read({ file.bytes.inputStream() }, 800) else null
             ui.confirmPicture(if (file.photo) "Envoyer cette photo ?" else "Envoyer ce fichier ?", picture, text, "Envoyer") {
-                val problem = files.send(conversation, file)
-                if (problem != null) ui.inform("Envoi impossible", problem)
+                val refusal = files.send(conversation, file)
+                if (refusal != null) ui.inform("Envoi impossible", refusal)
                 else Toast.makeText(atak, "Envoi commencé. Tu peux le suivre dans Meshtastic, onglet Chat.", Toast.LENGTH_LONG).show()
             }
         }
@@ -176,7 +180,7 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
     private fun chooser(type: String) = Intent(Intent.ACTION_GET_CONTENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE)
 
     /** Open another application. ATAK receives its answer and passes it on. */
-    private fun launch(intent: Intent, onFailure: String, onResult: (Uri?) -> Unit) {
+    private fun launch(intent: () -> Intent, onFailure: String, onResult: (Uri?) -> Unit) {
         val answer = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, result: Intent?) {
                 if (result?.getIntExtra("requestCode", 0) != REQUEST) return
@@ -190,7 +194,7 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
         waiting = answer
         AtakBroadcast.getInstance().registerReceiver(answer, AtakBroadcast.DocumentedIntentFilter(ACTIVITY_FINISHED,
             "The camera or the file chooser is done"))
-        opening(onFailure) { (atak as Activity).startActivityForResult(intent, REQUEST) }
+        opening(onFailure) { (atak as Activity).startActivityForResult(intent(), REQUEST) }
     }
 
     private var waiting: BroadcastReceiver? = null
@@ -228,20 +232,20 @@ class FileShare(private val ui: PaneViews, private val atak: Context, private va
         }
     }
 
-    /** Work away from the screen's thread, then come back to it. */
-    private fun <T> background(work: () -> T?, then: (T) -> Unit) {
+    /** Work away from the screen's thread, then come back to it; with null when it failed. */
+    private fun <T : Any> background(work: () -> T?, then: (T?) -> Unit) {
         Thread({
             val result = try {
-                Result.success(work())
-            } catch (e: IOException) {
+                work()
+            } catch (e: Exception) {
+                // Whatever another application's file does, it must not take ATAK down.
                 Log.w(TAG, "Could not read a file", e)
-                Result.success(null)
-            } catch (e: SecurityException) {
-                Log.w(TAG, "Not allowed to read a file", e)
-                Result.success(null)
+                null
+            } catch (e: OutOfMemoryError) {
+                Log.w(TAG, "Not enough memory to read a file", e)
+                null
             }
-            @Suppress("UNCHECKED_CAST")
-            handler.post { then(result.getOrNull() as T) }
+            handler.post { then(result) }
         }, "meshtastic-share").start()
     }
 
