@@ -253,7 +253,6 @@ class ChatPane(private val ui: PaneViews, atak: Context, private val bridge: Ata
         if (message.mine && message.status in listOf(ChatStatus.FAILED, ChatStatus.UNHEARD, ChatStatus.UNKNOWN)) {
             actions.add(0, "Renvoyer" to {
                 bridge.chat?.sendFromTab(message.conversation, message.text)?.let { ui.inform("Message non envoyé", it) }
-                Unit
             })
         }
         ui.menu("Message", actions)
@@ -261,10 +260,9 @@ class ChatPane(private val ui: PaneViews, atak: Context, private val bridge: Ata
 
     private fun onFileTapped(message: ChatMessage) {
         val actions = mutableListOf<Pair<String, () -> Unit>>()
-        if (message.mine && message.status == ChatStatus.WAITING) actions.add("Arrêter l'envoi" to { bridge.files?.cancel(message); Unit })
+        if (message.mine && message.status == ChatStatus.WAITING) actions.add("Arrêter l'envoi" to { bridge.files?.cancel(message) })
         if (message.mine && message.status in listOf(ChatStatus.FAILED, ChatStatus.UNKNOWN)) actions.add("Renvoyer" to {
             bridge.files?.resend(message)?.let { ui.inform("Envoi impossible", it) }
-            Unit
         })
         if (message.file.isNotEmpty()) {
             if (message.photo) {

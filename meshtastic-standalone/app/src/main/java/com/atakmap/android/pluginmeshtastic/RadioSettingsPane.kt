@@ -32,6 +32,7 @@ class RadioSettingsPane(private val ui: PaneViews, atak: Context, private val br
     private val bar = ui.line().apply {
         setBackgroundColor(PaneViews.TEXT)
         setPadding(ui.dp(PaneViews.SIDE), ui.dp(8), ui.dp(8), ui.dp(8))
+        minimumHeight = ui.dp(60)
     }
     override val view: View = ui.column().apply {
         addView(ui.scroll(container), LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -57,7 +58,7 @@ class RadioSettingsPane(private val ui: PaneViews, atak: Context, private val br
     /** The radio may have sent its settings, or the link come up or gone down. True when something changed. */
     private fun readRadio(): Boolean {
         val read = bridge.readRadioSettings()
-        if (read == radio && bridge.isRadioReady() == ready) return false
+        if ((read == null || read == radio) && bridge.isRadioReady() == ready) return false
         if (read != null) {
             val edited = draft?.let { d -> radio?.let { d.changesFrom(it).isNotEmpty() } } ?: false
             val sameRadio = radio?.owner?.id == read.owner.id
@@ -353,6 +354,7 @@ class RadioSettingsPane(private val ui: PaneViews, atak: Context, private val br
         val changes = if (busy || !ready || old == null || new == null) emptyList() else new.changesFrom(old)
         bar.removeAllViews()
         bar.show(changes.isNotEmpty() || message.isNotEmpty())
+        if (changes.isEmpty() && message.isEmpty()) return
         val words = ui.column()
         if (changes.isNotEmpty()) words.addView(ui.label("${changes.size} changement" + if (changes.size > 1) "s" else "",
             14f, PaneViews.BAR, true), ui.across())
@@ -363,8 +365,6 @@ class RadioSettingsPane(private val ui: PaneViews, atak: Context, private val br
             bar.addView(ui.onLight("Appliquer", true) { confirmApply(old, new, changes) }, ui.wrap().apply { leftMargin = ui.dp(4) })
         } else if (!busy) {
             bar.addView(ui.onLight("OK", true) { message = ""; rebuild() }, ui.wrap().apply { leftMargin = ui.dp(8) })
-        } else {
-            bar.minimumHeight = ui.dp(60)
         }
     }
 
