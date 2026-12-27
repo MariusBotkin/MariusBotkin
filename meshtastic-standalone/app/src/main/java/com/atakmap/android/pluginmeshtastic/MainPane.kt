@@ -66,6 +66,7 @@ class MainPane(plugin: Context, map: MapView, private val bridge: AtakMeshtastic
         tabs.forEach { bar.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, MATCH_PARENT)) }
         status.gravity = Gravity.END or Gravity.CENTER_VERTICAL
         status.isSingleLine = true
+        status.setPadding(0, 0, 0, 0)
         status.compoundDrawablePadding = ui.dp(7)
         val side = FrameLayout(ui.context)
         side.addView(status, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,

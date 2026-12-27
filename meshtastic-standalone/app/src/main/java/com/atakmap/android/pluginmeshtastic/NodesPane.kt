@@ -45,6 +45,7 @@ class NodesPane(private val ui: PaneViews, private val bridge: AtakMeshtasticBri
         val head = ui.line()
         head.background = ui.ruled(PaneViews.STRONG_RULE)
         head.setPadding(ui.dp(PaneViews.SIDE), 0, 0, 0)
+        count.setPadding(0, 0, 0, 0)
         head.addView(count, ui.share(1f))
         sort.gravity = Gravity.CENTER_VERTICAL
         sort.compoundDrawablePadding = ui.dp(5)
