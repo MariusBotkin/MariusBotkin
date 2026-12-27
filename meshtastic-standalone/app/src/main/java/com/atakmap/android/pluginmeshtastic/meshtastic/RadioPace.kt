@@ -22,6 +22,9 @@ class RadioPace(private val spread: Int, private val bandwidthKhz: Float, privat
         return (symbols * symbol).toLong()
     }
 
+    /** The weakest signal to noise ratio, in dB, at which the receiver still reads this mode. */
+    val snrLimit: Float = -2.5f * (spread - 4)
+
     /** A full piece of a file, and a short question or answer. */
     val chunkMs: Long = airtimeMs(FilePacket.CHUNK + 8)
     val shortMs: Long = airtimeMs(48)

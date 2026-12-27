@@ -2,6 +2,7 @@ package com.atakmap.android.pluginmeshtastic.meshtastic
 
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 /**
@@ -74,6 +75,11 @@ class MeshFiles(private val chat: MeshChat, private val radio: Radio, private va
         return null
     }
 
+    private val received = ConcurrentHashMap<String, BooleanArray>()
+
+    /** Which pieces of a file that is coming in are here; null when it is complete or not known any more. */
+    fun pieces(message: ChatMessage): BooleanArray? = received[message.key]
+
     fun cancel(message: ChatMessage) = loop.after(0) { transfers.cancel(idOf(message)) }
 
     private fun start(id: Int, blob: ByteArray, conversation: String) {
@@ -105,15 +111,19 @@ class MeshFiles(private val chat: MeshChat, private val radio: Radio, private va
             }
         }
 
-        override fun onReceiving(from: UInt, id: Int, direct: Boolean, channel: Int, percent: Int) {
+        override fun onReceiving(from: UInt, id: Int, direct: Boolean, channel: Int, have: BooleanArray) {
             val key = key(from, id)
+            received[key] = have
+            val here = have.count { it }
             store.add(ChatMessage(key, if (direct) ChatText.nodeId(from) else MeshChat.channelConversation(channel),
                 chat.nameOfSender(from), "Fichier", clock(), mine = false, status = ChatStatus.RECEIVING))
-            store.update(key, save = false) { it.copy(status = ChatStatus.RECEIVING, detail = "$percent %") }
+            store.update(key, save = false) { it.copy(status = ChatStatus.RECEIVING,
+                detail = "$here morceau${if (here > 1) "x" else ""} sur ${have.size}") }
         }
 
         override fun onReceived(from: UInt, id: Int, direct: Boolean, channel: Int, blob: ByteArray): Boolean {
             val file = SharedFile.unpack(blob) ?: return false
+            received.remove(key(from, id))
             val saved = save(file)
             store.update(key(from, id)) {
                 if (saved == null) it.copy(status = ChatStatus.FAILED, text = file.name, detail = "impossible d'enregistrer le fichier sur le téléphone")

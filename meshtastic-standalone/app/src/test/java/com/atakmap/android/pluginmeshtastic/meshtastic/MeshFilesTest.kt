@@ -75,7 +75,11 @@ class MeshFilesTest {
         air.run(8)
         val half = bravo.messages("c0").single()
         assertEquals(ChatStatus.RECEIVING, half.status)
-        assertTrue(half.detail, half.detail.endsWith(" %"))
+        val pieces = bravo.files.pieces(half)!!
+        val total = RadioPace.pieces(photo.pack().size)
+        assertEquals(total, pieces.size)
+        assertTrue("$total", pieces.count { it } in 1 until total)
+        assertEquals("${pieces.count { it }} morceaux sur $total", half.detail)
         air.run()
 
         val sent = alpha.messages("c0").single()
@@ -89,6 +93,18 @@ class MeshFilesTest {
         assertArrayEquals(photo.bytes, File(got.file).readBytes())
         assertArrayEquals("the sender keeps what was sent", photo.bytes, File(sent.file).readBytes())
         assertEquals(listOf("c0 Alpha 1 · TAK: a envoyé une photo"), bravo.notified)
+    }
+
+    @Test fun theFirstPieceIsCountedToo() {
+        alpha.files.send("c0", photo)
+        air.heard = { _, to, packet -> to != 0xb2u || packet is FilePacket.Data && packet.index == 0 }
+        air.run(8)
+        val message = bravo.messages("c0").single()
+        assertTrue(message.detail, message.detail.startsWith("1 morceau sur "))
+        assertEquals(listOf(0), bravo.files.pieces(message)!!.indices.filter { bravo.files.pieces(message)!![it] })
+        air.run()
+        assertEquals("what arrived can still be seen", 1, bravo.files.pieces(bravo.messages("c0").single())!!.count { it })
+        assertNull("nothing to show for what I send", alpha.files.pieces(alpha.messages("c0").single()))
     }
 
     @Test fun aFileForOnePerson() {

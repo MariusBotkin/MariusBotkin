@@ -78,7 +78,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
     private val atakMessageHandlers = mutableListOf<AtakMessageHandler>()
     
     // Node database
-    private val nodeDatabase = ConcurrentHashMap<String, MeshProtos.NodeInfo>()
+    private val nodes = MeshNodes()
     private var myNodeInfo: MeshProtos.MyNodeInfo? = null
     private var deviceMetadata: com.geeksville.mesh.MeshProtos.DeviceMetadata? = null
     private var currentDeviceMetrics: TelemetryProtos.DeviceMetrics? = null
@@ -408,7 +408,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         usbInterface = null
         
         setConnectionState(ConnectionState.DISCONNECTED)
-        nodeDatabase.clear()
+        nodes.clear()
         // Don't clear myNodeInfo on disconnect - it should persist as device identity
         // myNodeInfo = null // REMOVED - keep the device identity info
     }
@@ -969,7 +969,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
      * Get list of known nodes
      */
     fun getNodes(): List<MeshProtos.NodeInfo> {
-        return nodeDatabase.values.toList()
+        return nodes.all
     }
     
     /**
@@ -983,7 +983,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
      * Get NodeInfo by node ID
      */
     fun getNodeInfo(nodeId: String): MeshProtos.NodeInfo? {
-        return nodeDatabase[nodeId]
+        return nodes[nodeId.toUIntOrNull()]
     }
     
     /**
@@ -1355,6 +1355,8 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
      */
     private fun processIncomingMessage(fromRadio: MeshProtos.FromRadio) {
         if (fromRadio.packet == null && fromRadio.queueStatus == null) lastConfigPartAt = System.currentTimeMillis()
+        // What our own radio sends to itself says nothing about the mesh.
+        if (fromRadio.nodeInfo != null || fromRadio.heard?.from != myNodeInfo?.myNodeNum) nodes.onFromRadio(fromRadio)
         when {
             fromRadio.queueStatus != null -> {
                 val queueStatus = fromRadio.queueStatus
@@ -1385,7 +1387,8 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
                         Log.i(TAG, "Received text message (${packet.bytes.size} bytes)")
                         notifyTextMessage(packet)
                     }
-                    MeshProtos.PORTNUMS_NODEINFO_APP -> updateNodeName(packet)
+                    // Read by [MeshNodes].
+                    MeshProtos.PORTNUMS_NODEINFO_APP, MeshProtos.PORTNUMS_POSITION_APP -> {}
                     MeshProtos.PORTNUMS_PRIVATE_APP -> notifyFilePacket(packet)
                     MeshProtos.PORTNUMS_ATAK_PLUGIN -> {
                         Log.i(TAG, "Received ATAK Plugin message")
@@ -1425,8 +1428,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
             
             fromRadio.nodeInfo != null -> {
                 val nodeInfo = fromRadio.nodeInfo
-                val nodeKey = nodeInfo.id.toString()
-                nodeDatabase[nodeKey] = nodeInfo
                 Log.i(TAG, "Received NodeInfo: ${nodeInfo.longName} (0x${nodeInfo.id.toLong().and(0xFFFFFFFFL).toString(16)})")
                 
                 // Check if this is our own node and update the stored device name
@@ -1546,19 +1547,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         }
     }
     
-    /** A radio of the mesh announced its name after our own list was downloaded. */
-    private fun updateNodeName(packet: MeshProtos.DataPacket) {
-        val from = packet.from ?: return
-        if (from == myNodeInfo?.myNodeNum) return
-        val user = try {
-            com.geeksville.mesh.MeshProtos.User.parseFrom(packet.bytes)
-        } catch (e: com.google.protobuf.InvalidProtocolBufferException) {
-            return
-        }
-        nodeDatabase[from.toString()] = MeshProtos.NodeInfo(from, user.longName, user.shortName, user.hwModel.name,
-            user, packet.channel, System.currentTimeMillis() / 1000)
-    }
-
     private fun notifyTextMessage(packet: MeshProtos.DataPacket) {
         val from = packet.from ?: return
         val text = packet.bytes.toString(Charsets.UTF_8)
@@ -1796,7 +1784,7 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
     fun readSettings(): RadioSettings? {
         if (isLockdownGated()) return null
         val me = myNodeInfo?.myNodeNum ?: return null
-        return RadioSettings.of(nodeDatabase[me.toString()]?.user, deviceConfig, loraConfig, channelDatabase.values)
+        return RadioSettings.of(nodes[me]?.user, deviceConfig, loraConfig, channelDatabase.values)
     }
 
     /** Ask the radio for its settings again. */

@@ -12,6 +12,7 @@ object MeshProtos {
     
     // Port numbers for ATAK integration
     const val PORTNUMS_TEXT_MESSAGE_APP = 1  // Plain text, what every Meshtastic app and radio shows
+    const val PORTNUMS_POSITION_APP = 3  // A radio telling the others where it is
     const val PORTNUMS_NODEINFO_APP = 4  // A radio telling the others its name
     const val PORTNUMS_ATAK_PLUGIN = 72
     const val PORTNUMS_ATAK_PLUGIN_V2 = 78  // TAKPacketV2 + zstd (TAKPacket-SDK), firmware 2.8+
@@ -196,7 +197,9 @@ object MeshProtos {
         val config: com.geeksville.mesh.ConfigProtos.Config? = null,
         val moduleConfig: com.geeksville.mesh.ModuleConfigProtos.ModuleConfig? = null,
         val channel: com.geeksville.mesh.ChannelProtos.Channel? = null,
-        val lockdownStatus: com.geeksville.mesh.MeshProtos.LockdownStatus? = null
+        val lockdownStatus: com.geeksville.mesh.MeshProtos.LockdownStatus? = null,
+        /** For a packet of the mesh, whatever it holds. */
+        val heard: Heard? = null
     ) {
         companion object {
             fun parseFrom(data: ByteArray): FromRadio? {
@@ -240,25 +243,27 @@ object MeshProtos {
                                                         routingError = RoutingError(
                                                             originalId = originalPacketId,
                                                             errorReason = routing.errorReason.name
-                                                        )
+                                                        ),
+                                                        heard = Heard.of(meshPacket)
                                                     )
                                                 }
                                                 // If it's a routing packet without an error, it's likely an implicit ACK
                                                 // This happens when the packet was successfully delivered
                                                 else -> {
                                                     // This is an ACK - the packet was successfully routed
-                                                    FromRadio(ackId = originalPacketId, ackFrom = meshPacket.from.toUInt())
+                                                    FromRadio(ackId = originalPacketId, ackFrom = meshPacket.from.toUInt(), heard = Heard.of(meshPacket))
                                                 }
                                             }
                                         } catch (e: Exception) {
                                             // If we can't parse the routing packet, fall back to simple ACK handling
                                             val ackPacketId = if (decoded.requestId != 0) decoded.requestId else meshPacket.id
                                             android.util.Log.w("MeshProtos", "Failed to parse routing packet, treating as ACK: ${e.message}")
-                                            FromRadio(ackId = ackPacketId, ackFrom = meshPacket.from.toUInt())
+                                            FromRadio(ackId = ackPacketId, ackFrom = meshPacket.from.toUInt(), heard = Heard.of(meshPacket))
                                         }
                                     } else {
                                         // Regular data packet
                                         FromRadio(
+                                            heard = Heard.of(meshPacket),
                                             packet = DataPacket(
                                                 to = meshPacket.to.toUInt(),
                                                 from = meshPacket.from.toUInt(),
@@ -292,14 +297,23 @@ object MeshProtos {
                         
                         protoFromRadio.hasNodeInfo() -> {
                             val nodeInfo = protoFromRadio.nodeInfo
+                            val hops = if (nodeInfo.hasHopsAway()) nodeInfo.hopsAway else null
+                            val metrics = if (nodeInfo.hasDeviceMetrics()) nodeInfo.deviceMetrics else null
                             FromRadio(
                                 nodeInfo = NodeInfo(
                                     id = nodeInfo.num.toUInt(),
                                     longName = if (nodeInfo.hasUser()) nodeInfo.user.longName else "",
                                     shortName = if (nodeInfo.hasUser()) nodeInfo.user.shortName else "",
                                     user = if (nodeInfo.hasUser()) nodeInfo.user else null,
+                                    hwModel = if (nodeInfo.hasUser()) nodeInfo.user.hwModel.name else "UNSET",
                                     channel = nodeInfo.channel,
-                                    lastHeard = nodeInfo.lastHeard.toLong() and 0xFFFFFFFFL
+                                    lastHeard = nodeInfo.lastHeard.toLong() and 0xFFFFFFFFL,
+                                    hops = hops,
+                                    snr = nodeInfo.snr.takeIf { hops == 0 && !nodeInfo.viaMqtt && it != 0f },
+                                    viaInternet = nodeInfo.viaMqtt,
+                                    place = if (nodeInfo.hasPosition()) MeshNodes.placeOf(nodeInfo.position) else null,
+                                    battery = metrics?.let { MeshNodes.batteryOf(it) },
+                                    voltage = metrics?.let { MeshNodes.voltageOf(it) }
                                 )
                             )
                         }
@@ -373,8 +387,38 @@ object MeshProtos {
         val user: com.geeksville.mesh.MeshProtos.User? = null,
         val channel: Int = 0,
         /** Unix time in seconds, 0 when unknown. */
-        val lastHeard: Long = 0
+        val lastHeard: Long = 0,
+        /** Radios its last packet went through: 0 when it was heard directly, null when nobody can tell. */
+        val hops: Int? = null,
+        /** Signal to noise ratio in dB and received power in dBm; null unless it was heard directly. */
+        val snr: Float? = null,
+        val rssi: Int? = null,
+        val viaInternet: Boolean = false,
+        val place: Place? = null,
+        /** In percent; more than 100 on external power. */
+        val battery: Int? = null,
+        val voltage: Float? = null
     )
+
+    /** How a packet of the mesh reached our radio; see [NodeInfo] for the fields. */
+    class Heard(val from: UInt, val at: Long, val hops: Int?, val snr: Float?, val rssi: Int?, val viaInternet: Boolean) {
+        companion object {
+            fun of(packet: MeshProtos.MeshPacket): Heard? {
+                if (packet.from == 0 || !packet.hasDecoded()) return null
+                val hops = when {
+                    // Before version 2.3 a radio did not say how many relays it allowed. Since 2.5
+                    // the bitfield is always there, and then a zero is a real one.
+                    packet.hopStart == 0 && !packet.decoded.hasBitfield() -> null
+                    packet.hopStart < packet.hopLimit -> null
+                    else -> packet.hopStart - packet.hopLimit
+                }
+                // A relayed packet carries the signal of the last relay, not that of its author.
+                val measured = hops == 0 && !packet.viaMqtt && packet.hasRxRssi() && packet.rxRssi != 0
+                return Heard(packet.from.toUInt(), packet.rxTime.toLong() and 0xFFFFFFFFL, hops,
+                    if (measured) packet.rxSnr else null, if (measured) packet.rxRssi else null, packet.viaMqtt)
+            }
+        }
+    }
     
     /**
      * Current node information

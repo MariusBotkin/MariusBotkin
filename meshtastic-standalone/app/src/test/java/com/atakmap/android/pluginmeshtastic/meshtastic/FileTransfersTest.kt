@@ -20,7 +20,9 @@ class FileTransfersTest {
             transfers.onPacket(from, direct, channel, bytes)
         override fun onSending(id: Int, percent: Int) { progress.add(percent) }
         override fun onSendEnd(id: Int, end: FileTransfers.End) { ends.add(end) }
-        override fun onReceiving(from: UInt, id: Int, direct: Boolean, channel: Int, percent: Int) { progress.add(percent) }
+        override fun onReceiving(from: UInt, id: Int, direct: Boolean, channel: Int, have: BooleanArray) {
+            progress.add(100 * have.count { it } / have.size)
+        }
         override fun onReceived(from: UInt, id: Int, direct: Boolean, channel: Int, blob: ByteArray): Boolean =
             if (badCopies-- > 0) false else received.add(blob)
         override fun onReceiveStopped(from: UInt, id: Int, reason: String) { problems.add(reason) }

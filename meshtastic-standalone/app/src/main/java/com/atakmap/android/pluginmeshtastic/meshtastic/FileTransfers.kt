@@ -39,7 +39,8 @@ class FileTransfers(private val radio: Radio, private val loop: Loop, private va
     interface Events {
         fun onSending(id: Int, percent: Int)
         fun onSendEnd(id: Int, end: End)
-        fun onReceiving(from: UInt, id: Int, direct: Boolean, channel: Int, percent: Int)
+        /** [have] tells which pieces are here. */
+        fun onReceiving(from: UInt, id: Int, direct: Boolean, channel: Int, have: BooleanArray)
         /** The whole file is here; false when it does not check, and it is fetched again. */
         fun onReceived(from: UInt, id: Int, direct: Boolean, channel: Int, blob: ByteArray): Boolean
         /** Nothing more is coming for now. It goes on by itself if the sender comes back. */
@@ -252,9 +253,9 @@ class FileTransfers(private val radio: Radio, private val loop: Loop, private va
         touch(i)
         if (i.pieces[packet.index] != null) return
         i.pieces[packet.index] = packet.bytes
-        val have = i.pieces.count { it != null }
-        events.onReceiving(key.from, key.id, i.direct, i.channel, 100 * have / i.pieces.size)
-        if (have < i.pieces.size) return
+        val have = BooleanArray(i.pieces.size) { i.pieces[it] != null }
+        events.onReceiving(key.from, key.id, i.direct, i.channel, have)
+        if (have.any { !it }) return
         val blob = i.pieces.fold(ByteArray(0)) { all, piece -> all + piece!! }
         if (events.onReceived(key.from, key.id, i.direct, i.channel, blob)) {
             incoming.remove(key)

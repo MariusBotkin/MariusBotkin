@@ -2,6 +2,9 @@ package com.atakmap.android.pluginmeshtastic.meshtastic
 
 import com.geeksville.mesh.ChannelProtos
 
+/** Somebody whose ATAK was heard by radio. [heardAt] in seconds. */
+class AtakUser(val uid: String, val callsign: String, val team: String?, val place: Place?, val heardAt: Long)
+
 /**
  * Text chat over the mesh, and the gateway between ATAK's chat and people who only have a
  * Meshtastic radio. Everything here is plain logic: the radio and ATAK sit behind interfaces.
@@ -54,11 +57,9 @@ class MeshChat(
 
     fun interface TakSender { fun send(done: (Boolean) -> Unit) }
 
-    private class Identity(val uid: String, val callsign: String)
-
     private val twins = ChatTwins(clock)
     /** ATAK users heard through each radio. Several when that radio relays a TAK Server. */
-    private val usersByNode = HashMap<UInt, LinkedHashMap<String, Identity>>()
+    private val usersByNode = HashMap<UInt, LinkedHashMap<String, AtakUser>>()
     private val nodeByUser = HashMap<String, UInt>()
 
     companion object {
@@ -70,13 +71,24 @@ class MeshChat(
 
     // ---- Who is who -----------------------------------------------------------------
 
-    /** An ATAK user was heard through [node] (position report or chat). */
+    /** An ATAK user was heard through [node]. Only a position report tells the team and the place. */
     @Synchronized
-    fun onAtakUser(node: UInt?, uid: String?, callsign: String?) {
+    fun onAtakUser(node: UInt?, uid: String?, callsign: String?, team: String? = null, place: Place? = null) {
         if (node == null || uid.isNullOrEmpty() || callsign.isNullOrEmpty() || uid.startsWith("!")) return
-        usersByNode.getOrPut(node) { LinkedHashMap() }[uid] = Identity(uid, callsign)
+        val users = usersByNode.getOrPut(node) { LinkedHashMap() }
+        val old = users[uid]
+        users[uid] = AtakUser(uid, callsign, team?.takeIf { it.isNotBlank() } ?: old?.team, place ?: old?.place, clock() / 1000)
         nodeByUser[uid] = node
     }
+
+    /** Who uses ATAK behind this radio; null when nobody does, or several through a server. */
+    @Synchronized
+    fun atakUser(node: UInt): AtakUser? = usersByNode[node]?.values?.singleOrNull()
+
+    /** Team of an ATAK user heard by radio, by callsign. */
+    @Synchronized
+    fun teamOf(callsign: String): String? =
+        usersByNode.values.firstNotNullOfOrNull { users -> users.values.firstOrNull { it.callsign == callsign && it.team != null }?.team }
 
     /** Radio through which this ATAK contact is reached; null when it was never heard by radio. */
     @Synchronized
@@ -88,8 +100,7 @@ class MeshChat(
         radio.nodeName(node)?.takeIf { it.isNotBlank() } ?: ChatText.nodeId(node)
 
     /** The ATAK callsign behind a radio when there is only one, otherwise the radio's own name. */
-    @Synchronized
-    fun nameOfSender(node: UInt): String = usersByNode[node]?.values?.singleOrNull()?.callsign ?: nodeName(node)
+    fun nameOfSender(node: UInt): String = atakUser(node)?.callsign ?: nodeName(node)
 
     private class Author(val uid: String, val callsign: String, val text: String)
 

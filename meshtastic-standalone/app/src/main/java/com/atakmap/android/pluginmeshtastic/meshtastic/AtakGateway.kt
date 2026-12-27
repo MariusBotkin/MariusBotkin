@@ -202,7 +202,10 @@ class AtakGateway(private val map: MapView, private val output: Output) : MeshCh
         if (event.uid == MapView.getDeviceUid()) return // never let the mesh move our own marker
         if (event.type?.startsWith(CHAT) != true) {
             val callsign = event.detail?.getFirstChildByName(0, "contact")?.getAttribute("callsign")
-            if (event.type?.startsWith("a-f-") == true) chat.onAtakUser(node, event.uid, callsign)
+            if (event.type?.startsWith("a-f-") == true) {
+                chat.onAtakUser(node, event.uid, callsign, event.detail?.getFirstChildByName(0, "__group")?.getAttribute("name"),
+                    event.cotPoint?.let { Place.of(it.lat, it.lon) })
+            }
             output.deliver(event)
             return
         }

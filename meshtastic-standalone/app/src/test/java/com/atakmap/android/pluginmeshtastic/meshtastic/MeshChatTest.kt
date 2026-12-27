@@ -267,6 +267,26 @@ class MeshChatTest {
         assertNull(bravo.chat.nodeOfContact("ANDROID-inconnu"))
     }
 
+    @Test fun teamAndPlaceOfAnAtakUserAreKept() {
+        val bravo = Station(2u, "Bravo", "Bravo")
+        Station(1u, "Radio 1", "Alpha")
+        assertNull(bravo.chat.atakUser(1u))
+        bravo.chat.onAtakUser(1u, "ANDROID-1", "Alpha", "Cyan", Place(48.0, 2.0))
+        // A chat message says neither where nor in which team.
+        now += 5000
+        bravo.chat.onAtakUser(1u, "ANDROID-1", "Alpha")
+        val user = bravo.chat.atakUser(1u)!!
+        assertEquals("Cyan", user.team)
+        assertEquals(48.0, user.place!!.lat, 0.0)
+        assertEquals("ANDROID-1", user.uid)
+        assertEquals("Cyan", bravo.chat.teamOf("Alpha"))
+        assertNull(bravo.chat.teamOf("Inconnu"))
+        // Behind a radio that relays a server there is no single person.
+        bravo.chat.onAtakUser(1u, "ANDROID-PC", "PC", "Red", null)
+        assertNull(bravo.chat.atakUser(1u))
+        assertEquals("Red", bravo.chat.teamOf("PC"))
+    }
+
     @Test fun typedOnTheRadioItselfIsMine() {
         val alpha = Station(1u, "Radio 1", "Alpha")
         alpha.chat.onText(1u, MeshProtos.ID_BROADCAST, 500u, 0, "tapé sur la radio")
