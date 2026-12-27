@@ -295,6 +295,14 @@ class MeshChat(
         options.allowPublic() || radio.channels().firstOrNull { it.index == channel }
             ?.let { ChannelKeys.protection(it, radio.channels()) == ChannelKeys.Protection.PRIVATE } ?: false
 
+    /**
+     * Whether TAK data comes from the team. On a channel that everybody can read, anybody could put
+     * people and markers on the map, under any name. A private message says nothing about a channel:
+     * what counts is where its sender was met.
+     */
+    fun takTrusted(from: UInt, channel: Int, privately: Boolean): Boolean = options.allowPublic() ||
+        if (privately) radio.hasKey(from) && textAllowed(radio.nodeChannel(from)) else textAllowed(channel)
+
     /** Channel on which to reach one radio. */
     fun channelFor(node: UInt): Int = radio.nodeChannel(node)
 
@@ -319,4 +327,8 @@ class MeshChat(
 
 /** Shown whenever something is held back because everybody could read it. */
 const val PUBLIC_CHANNEL = "Rien n'est parti par radio : le canal principal est public, tout le monde peut le lire. " +
-    "Mets-lui une clé dans l'onglet Réglages, ou autorise l'envoi sur un canal public."
+    "Mets-lui une clé dans l'onglet Réglages, ou autorise TAK sur un canal public."
+
+/** Shown once when TAK data comes from people outside the team. */
+const val STRANGER_IGNORED = "Points TAK ignorés : ils arrivent par un canal public, où n'importe qui peut en envoyer. " +
+    "Mets une clé au canal dans l'onglet Réglages, ou autorise TAK sur un canal public."

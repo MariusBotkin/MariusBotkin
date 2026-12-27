@@ -13,6 +13,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.PersistableBundle
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -496,10 +497,15 @@ class PaneViews(val context: Context, private val dialogContext: Context) {
 
     // ---- Other applications ---------------------------------------------------------
 
-    fun copy(label: String, text: String) {
-        val clipboard = dialogContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-    }
+    fun copy(label: String, text: String) = toClipboard(ClipData.newPlainText(label, text))
+
+    /** A key, or a link that holds keys: Android then hides it on the screen, and keyboards forget it. */
+    fun copySecret(label: String, text: String) = toClipboard(ClipData.newPlainText(label, text).apply {
+        description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+    })
+
+    private fun toClipboard(clip: ClipData) =
+        (dialogContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
 
     fun share(title: String, text: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)

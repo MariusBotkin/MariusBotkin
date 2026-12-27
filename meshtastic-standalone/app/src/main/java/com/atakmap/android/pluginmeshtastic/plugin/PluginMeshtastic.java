@@ -237,7 +237,6 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
             public void handleCoT(byte[] data, String fromNode) {
                 Log.i(TAG, "Received CoT from node: " + fromNode + ", size: " + data.length + " bytes");
                 String cotXml = new String(data, java.nio.charset.StandardCharsets.UTF_8);
-                Log.d(TAG, "CoT XML to dispatch: " + cotXml.substring(0, Math.min(cotXml.length(), 200)) + "...");
                 dispatchPliMessage(cotXml, fromNode);
             }
         });
@@ -246,7 +245,7 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
         meshtasticBridge.registerChatHandler(new AtakMeshtasticBridge.ChatHandler() {
             @Override
             public void handleChat(String message, String to, String toCallsign, ATAKProtos.Contact contact,  String fromNode) {
-                Log.i(TAG, "Received chat from node : " + fromNode + ", message: \"" + message + "\" to: " + to);
+                Log.i(TAG, "Received chat from node: " + fromNode);
                 dispatchChatMessage(message, to, toCallsign, contact, fromNode);
             }
         });
@@ -265,7 +264,6 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
             public void handleAtakForwarder(byte[] data, String fromNode) {
                 Log.i(TAG, "Received ATAK Forwarder CoT from node: " + fromNode + ", size: " + data.length + " bytes");
                 String cotXml = new String(data, java.nio.charset.StandardCharsets.UTF_8);
-                Log.d(TAG, "ATAK Forwarder CoT XML to dispatch: " + cotXml.substring(0, Math.min(cotXml.length(), 200)) + "...");
                 dispatchCotMessage(cotXml, fromNode);
             }
         });
@@ -312,11 +310,9 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
                 Log.i(TAG, "CoT event dispatched to ATAK successfully");
             } else {
                 Log.e(TAG, "Invalid CoT event - failed to parse or validate");
-                Log.e(TAG, "CoT XML that failed: " + cotXml);
             }
         } catch (Exception e) {
             Log.e(TAG, "Error dispatching CoT message", e);
-            Log.e(TAG, "Problematic CoT XML: " + cotXml);
         }
     }
 
@@ -328,7 +324,7 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
         try {
             CotEvent cotEvent = CotEvent.parse(cotXml);
             if (cotEvent == null || !cotEvent.isValid()) {
-                Log.e(TAG, "Invalid TAK V2 CoT from " + fromNode + ": " + cotXml);
+                Log.e(TAG, "Invalid TAK V2 CoT from " + fromNode);
                 return;
             }
             Log.i(TAG, "TAK V2 CoT from " + fromNode + ": type=" + cotEvent.getType() + ", uid=" + cotEvent.getUID());
@@ -389,11 +385,9 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
                 Log.i(TAG, "ATAK Forwarder CoT event dispatched to ATAK successfully");
             } else {
                 Log.e(TAG, "Invalid ATAK Forwarder CoT event - failed to parse or validate");
-                Log.e(TAG, "CoT XML that failed: " + cotXml);
             }
         } catch (Exception e) {
             Log.e(TAG, "Error dispatching ATAK Forwarder CoT message", e);
-            Log.e(TAG, "Problematic CoT XML: " + cotXml);
         }
     }
 
@@ -409,7 +403,7 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
             
             synchronized (recentlySentMessages) {
                 if (recentlySentMessages.contains(messageKey)) {
-                    Log.w(TAG, "Duplicate incoming GeoChat detected, ignoring: " + messageKey);
+                    Log.w(TAG, "Duplicate incoming GeoChat detected, ignoring");
                     return;
                 }
                 
@@ -612,10 +606,6 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
      */
     private void handleOutgoingPli(CotEvent cotEvent) {
         try {
-            // Convert CotEvent to XML string and parse values
-            String cotXml = cotEvent.toString();
-            Log.d(TAG, "Processing PLI CoT XML: " + cotXml);
-
             CotDetail cotDetail = cotEvent.getDetail();
 
             // extract all needed values
@@ -678,36 +668,20 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
             // Send via mesh on port 72
             byte[] takPacketBytes = takPacket.toByteArray();
             
-            // Log what we're sending for debugging
-            StringBuilder hexDump = new StringBuilder();
-            for (byte b : takPacketBytes) {
-                hexDump.append(String.format("%02x", b & 0xFF));
-            }
-            Log.d(TAG, "Sending TAKPacket protobuf (" + takPacketBytes.length + " bytes): " + hexDump.toString());
-            
-            // Check first few bytes
-            if (takPacketBytes.length >= 2) {
-                Log.d(TAG, "First two bytes being sent: 0x" + String.format("%02x", takPacketBytes[0] & 0xFF) + 
-                      " 0x" + String.format("%02x", takPacketBytes[1] & 0xFF));
-            }
-            
             meshtasticBridge.sendAtakPluginMessage(takPacketBytes, null, 
                 new kotlin.jvm.functions.Function1<Boolean, kotlin.Unit>() {
                     @Override
                     public kotlin.Unit invoke(Boolean success) {
                         if (success) {
-                            Log.i(TAG, "PLI acknowledged: lat=" + latitude + 
-                                  ", lon=" + longitude + ", callsign=" + callsign);
+                            Log.i(TAG, "PLI acknowledged");
                         } else {
-                            Log.w(TAG, "PLI failed (will retry): lat=" + latitude + 
-                                  ", lon=" + longitude + ", callsign=" + callsign);
+                            Log.w(TAG, "PLI failed (will retry)");
                         }
                         return kotlin.Unit.INSTANCE;
                     }
                 });
             
-            Log.i(TAG, "Sent PLI via mesh: lat=" + latitude + 
-                  ", lon=" + longitude + ", callsign=" + callsign);
+            Log.i(TAG, "Sent PLI via mesh");
                   
         } catch (Exception e) {
             Log.e(TAG, "Error processing outgoing PLI", e);
@@ -719,10 +693,6 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
      */
     private void handleOutgoingGeoChat(CotEvent cotEvent, Integer node, final AtakGateway.Sent sent) {
         try {
-            // Convert CotEvent to XML string and parse values
-            String cotXml = cotEvent.toString();
-            Log.d(TAG, "Processing GeoChat CoT XML: " + cotXml);
-
             CotDetail cotDetail = cotEvent.getDetail();
 
             String chatMessage = cotDetail.getChild("remarks").getInnerText();
@@ -754,41 +724,21 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
             // Send via mesh on port 72
             byte[] takPacketBytes = takPacket.toByteArray();
             
-            // Log what we're sending for debugging
-            StringBuilder hexDump = new StringBuilder();
-            for (byte b : takPacketBytes) {
-                hexDump.append(String.format("%02x", b & 0xFF));
-            }
-            Log.d(TAG, "Sending GeoChat TAKPacket protobuf (" + takPacketBytes.length + " bytes): " + hexDump.toString());
-            
-            // Check first few bytes
-            if (takPacketBytes.length >= 2) {
-                Log.d(TAG, "First two bytes being sent: 0x" + String.format("%02x", takPacketBytes[0] & 0xFF) + 
-                      " 0x" + String.format("%02x", takPacketBytes[1] & 0xFF));
-            }
-            
-            final String finalChatMessage = chatMessage;
-            final String finalSenderCallsign = senderCallsign;
-            final String finalRecipientId = recipientId;
-            
             meshtasticBridge.sendAtakPluginMessage(takPacketBytes, node,
                 new kotlin.jvm.functions.Function1<Boolean, kotlin.Unit>() {
                     @Override
                     public kotlin.Unit invoke(Boolean success) {
                         if (success) {
-                            Log.i(TAG, "GeoChat acknowledged: \"" + finalChatMessage +
-                                  "\" from " + finalSenderCallsign + " to " + finalRecipientId);
+                            Log.i(TAG, "GeoChat acknowledged");
                         } else {
-                            Log.w(TAG, "GeoChat failed: \"" + finalChatMessage +
-                                  "\" from " + finalSenderCallsign + " to " + finalRecipientId);
+                            Log.w(TAG, "GeoChat failed");
                         }
                         sent.onSent(success);
                         return kotlin.Unit.INSTANCE;
                     }
                 });
             
-            Log.i(TAG, "Sent GeoChat via mesh: \"" + chatMessage +
-                  "\" from " + senderCallsign + " to " + finalRecipientId);
+            Log.i(TAG, "Sent GeoChat via mesh");
 
                   
         } catch (Exception e) {
@@ -876,14 +826,7 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
                 String headerPacket = String.format("CHK_%d_%d", totalChunks, compressedData.length);
                 byte[] headerBytes = headerPacket.getBytes("UTF-8");
                 Log.i(TAG, "Sending chunk header via port 257: " + headerPacket + " (" + headerBytes.length + " bytes)");
-                
-                // Debug: log the header bytes
-                StringBuilder hexDump = new StringBuilder();
-                for (byte b : headerBytes) {
-                    hexDump.append(String.format("%02x ", b & 0xFF));
-                }
-                Log.d(TAG, "Header bytes (hex): " + hexDump.toString());
-                
+
                 // Use acknowledgment callback instead of sleep
                 final CountDownLatch headerLatch = new CountDownLatch(1);
                 final AtomicBoolean headerSuccess = new AtomicBoolean(false);
@@ -1146,18 +1089,7 @@ public class PluginMeshtastic implements IPlugin, AtakGateway.Output {
                     
                     Log.i(TAG, String.format("Sending chunk %d/%d via port 257: header='%s', chunk_size=%d, total_size=%d bytes",
                         i + 1, numChunks, chunkHeader, chunk.length, combined.length));
-                    
-                    // Debug: log first few bytes of combined data
-                    StringBuilder preview = new StringBuilder();
-                    for (int j = 0; j < Math.min(20, combined.length); j++) {
-                        if (combined[j] >= 32 && combined[j] <= 126) {
-                            preview.append((char) combined[j]);
-                        } else {
-                            preview.append(String.format("\\x%02x", combined[j] & 0xFF));
-                        }
-                    }
-                    Log.d(TAG, "Chunk " + (i + 1) + " preview: " + preview.toString());
-                    
+
                     // Use acknowledgment for each chunk
                     final CountDownLatch chunkLatch = new CountDownLatch(1);
                     final AtomicBoolean chunkSuccess = new AtomicBoolean(false);

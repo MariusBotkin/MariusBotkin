@@ -204,6 +204,9 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         fun onAtakPluginMessage(data: ByteArray, fromNode: String?)
         fun onAtakForwarderMessage(data: ByteArray, fromNode: String?)
 
+        /** Whether TAK data from this radio may be handed over; asked before each of the TAK ports. */
+        fun acceptsTak(from: UInt, channel: Int, privately: Boolean): Boolean = true
+
         /** Port 78: a TAKPacket-SDK wire payload (single frame or fragment). */
         fun onAtakPluginV2Message(data: ByteArray, fromNode: String?) {}
 
@@ -256,12 +259,12 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         if (deviceAddress == lastBluetoothAddress && bluetoothInterface != null &&
             (state == ConnectionState.CONNECTED || state == ConnectionState.CONFIGURED ||
              (state == ConnectionState.CONNECTING && now - lastBluetoothConnectAt < 20_000))) {
-            Log.i(TAG, "Already connected or connecting to $deviceAddress, ignoring repeat request")
+            Log.i(TAG, "Already connected or connecting to this device, ignoring repeat request")
             return
         }
         lastBluetoothAddress = deviceAddress
         lastBluetoothConnectAt = now
-        Log.i(TAG, "Connecting to Bluetooth device: $deviceAddress")
+        Log.i(TAG, "Connecting to a Bluetooth device")
         setConnectionState(ConnectionState.CONNECTING)
         
         disconnect() // Disconnect any existing connection
@@ -555,7 +558,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         val toRadio = MeshProtos.ToRadio(packet = packet.copy(hopLimit = hops()))
         
         // Log the packet contents before sending
-        logToRadioPacket(toRadio)
         
         scope.launch {
             outgoingMessages.send(toRadio)
@@ -593,7 +595,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         val toRadio = MeshProtos.ToRadio(packet = packet.copy(hopLimit = hops()))
         
         // Log the packet contents before sending
-        logToRadioPacket(toRadio)
         
         scope.launch {
             outgoingMessages.send(toRadio)
@@ -622,224 +623,17 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
     }
 
     private fun processFromRadio(data: ByteArray) {
-        Log.i(TAG, "Received data from radio: ${data.size} bytes")
-        
-        // Log raw data for debugging protobuf parsing
-        val hexString = data.joinToString("") { "%02x".format(it) }
-        Log.d(TAG, "Raw data hex: $hexString")
-        
-        // Log first few bytes to identify message type
-        if (data.size >= 2) {
-            val firstByte = data[0].toInt() and 0xFF
-            val secondByte = data[1].toInt() and 0xFF
-            Log.d(TAG, "First two bytes: 0x%02x 0x%02x".format(firstByte, secondByte))
-        }
-        
+        // Never log what is in here: it holds keys, places and messages, and ATAK puts the log
+        // into its crash reports.
         try {
-            Log.d(TAG, "Attempting to parse FromRadio protobuf...")
-            
-            // Parse with generated protobuf for logging
-            val generatedFromRadio = GeneratedMeshProtos.FromRadio.parseFrom(data)
-            Log.d(TAG, "Successfully parsed FromRadio protobuf")
-            logGeneratedFromRadioPacket(generatedFromRadio)
-            
-            // Parse with our custom wrapper for the message processing pipeline
-            Log.d(TAG, "Attempting to parse with custom MeshProtos wrapper...")
-            val customFromRadio = MeshProtos.FromRadio.parseFrom(data)
-            if (customFromRadio != null) {
-                Log.d(TAG, "Custom parser succeeded")
-                processIncomingMessage(customFromRadio)
-            } else {
-                Log.w(TAG, "Custom parser returned null - message will not be processed")
-            }
+            val message = MeshProtos.FromRadio.parseFrom(data)
+            if (message == null) Log.w(TAG, "Not understood: ${data.size} bytes from the radio")
+            else processIncomingMessage(message)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to handle FromRadio message: ${e.message}")
-            Log.w(TAG, "Exception type: ${e.javaClass.simpleName}")
-            if (data.size < 10) {
-                Log.w(TAG, "Data might be too short for valid protobuf (${data.size} bytes)")
-            }
+            Log.w(TAG, "Failed to handle ${data.size} bytes from the radio: ${e.javaClass.simpleName}")
         }
     }
     
-    /**
-     * Log ToRadio packet contents in JSON-like format for debugging
-     */
-    private fun logToRadioPacket(toRadio: MeshProtos.ToRadio) {
-        try {
-            val logBuilder = StringBuilder()
-            logBuilder.append("ToRadio: {\n")
-            
-            // Log packet if present
-            toRadio.packet?.let { packet ->
-                logBuilder.append("  packet: {\n")
-                logBuilder.append("    id: ${packet.id?.let { "0x${it.toLong().and(0xFFFFFFFFL).toString(16)}" } ?: "null"},\n")
-                logBuilder.append("    to: ${if (packet.to == MeshProtos.ID_BROADCAST) "BROADCAST" else packet.to?.let { "0x${it.toLong().and(0xFFFFFFFFL).toString(16)}" } ?: "null"},\n")
-                logBuilder.append("    from: ${packet.from?.let { "0x${it.toLong().and(0xFFFFFFFFL).toString(16)}" } ?: "null"},\n")
-                logBuilder.append("    channel: ${packet.channel},\n")
-                logBuilder.append("    hopLimit: ${packet.hopLimit},\n")
-                logBuilder.append("    wantAck: ${packet.wantAck},\n")
-                logBuilder.append("    portNum: ${packet.portNum},\n")
-                logBuilder.append("    payloadSize: ${packet.bytes.size} bytes,\n")
-                
-                // Show payload preview (first 50 bytes as hex)
-                val payloadPreview = packet.bytes.take(50).joinToString("") { "%02x".format(it) }
-                logBuilder.append("    payloadPreview: \"$payloadPreview${if (packet.bytes.size > 50) "..." else ""}\"\n")
-                logBuilder.append("  },\n")
-            }
-            
-            // Log wantConfigId if present
-            toRadio.wantConfigId?.let {
-                logBuilder.append("  wantConfigId: $it,\n")
-            }
-            
-            // Note if this is an empty message (for queue polling)
-            if (toRadio.packet == null && toRadio.wantConfigId == null) {
-                logBuilder.append("  // EMPTY MESSAGE FOR QUEUE POLLING\n")
-            }
-            
-            logBuilder.append("}")
-            
-            Log.d(TAG, "SEND_TO_RADIO: $logBuilder")
-        } catch (e: Exception) {
-            Log.w(TAG, "Error logging ToRadio packet", e)
-        }
-    }
-    
-    /**
-     * Log generated FromRadio packet contents in JSON-like format for debugging
-     */
-    private fun logGeneratedFromRadioPacket(fromRadio: GeneratedMeshProtos.FromRadio) {
-        try {
-            val logBuilder = StringBuilder()
-            logBuilder.append("RECV_FROM_RADIO: FromRadio: {\n")
-            
-            // Log packet if present
-            fromRadio.packet?.let { packet ->
-                logBuilder.append("  packet: {\n")
-                logBuilder.append("    id: ${packet.id?.let { "0x${it.toLong().and(0xFFFFFFFFL).toString(16)}" } ?: "null"},\n")
-                logBuilder.append("    to: ${if (packet.to == 0xFFFFFFFF.toInt()) "BROADCAST" else "0x${packet.to.toLong().and(0xFFFFFFFFL).toString(16)}"},\n")
-                logBuilder.append("    from: 0x${packet.from.toLong().and(0xFFFFFFFFL).toString(16)},\n")
-                logBuilder.append("    channel: ${packet.channel},\n")
-                logBuilder.append("    hopLimit: ${packet.hopLimit},\n")
-                logBuilder.append("    wantAck: ${packet.wantAck},\n")
-                
-                // Log decoded data if present
-                if (packet.hasDecoded()) {
-                    val decoded = packet.decoded
-                    logBuilder.append("    portNum: ${decoded.portnumValue},\n")
-                    logBuilder.append("    payloadSize: ${decoded.payload.size()} bytes,\n")
-                    
-                    // Show hex preview of payload
-                    val payloadBytes = decoded.payload.toByteArray()
-                    val hexPreview = payloadBytes.take(50).joinToString("") { "%02x".format(it) }
-                    logBuilder.append("    payloadPreview: \"$hexPreview${if (payloadBytes.size > 50) "..." else ""}\",\n")
-                    
-                    // Show ASCII preview
-                    val asciiPreview = payloadBytes.take(50).map { 
-                        if (it in 32..126) it.toInt().toChar() else '.' 
-                    }.joinToString("")
-                    logBuilder.append("    payloadAscii: \"$asciiPreview${if (payloadBytes.size > 50) "..." else ""}\"\n")
-                } else {
-                    logBuilder.append("    encrypted: true\n")
-                }
-                logBuilder.append("  },\n")
-            }
-            
-            // Log other fields
-            if (fromRadio.hasMyInfo()) {
-                logBuilder.append("  myInfo: 0x${fromRadio.myInfo.myNodeNum.toLong().and(0xFFFFFFFFL).toString(16)},\n")
-            }
-            if (fromRadio.hasNodeInfo()) {
-                val nodeInfo = fromRadio.nodeInfo
-                logBuilder.append("  nodeInfo: {\n")
-                logBuilder.append("    num: 0x${nodeInfo.num.toLong().and(0xFFFFFFFFL).toString(16)},\n")
-                if (nodeInfo.hasUser()) {
-                    logBuilder.append("    user: {\n")
-                    logBuilder.append("      longName: \"${nodeInfo.user.longName}\",\n")
-                    logBuilder.append("      shortName: \"${nodeInfo.user.shortName}\"\n")
-                    logBuilder.append("    }\n")
-                }
-                logBuilder.append("  },\n")
-            }
-            if (fromRadio.hasConfigCompleteId()) {
-                logBuilder.append("  configCompleteId: ${fromRadio.configCompleteId},\n")
-            }
-            if (fromRadio.hasLogRecord()) {
-                logBuilder.append("  logRecord: \"${fromRadio.logRecord.message}\",\n")
-            }
-            // Note: ackId field doesn't exist in generated FromRadio protobuf
-            
-            logBuilder.append("}")
-            Log.d(TAG, logBuilder.toString())
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to log FromRadio packet: ${e.message}")
-        }
-    }
-
-    /**
-     * Log FromRadio packet contents in JSON-like format for debugging
-     */
-    private fun logFromRadioPacket(fromRadio: MeshProtos.FromRadio) {
-        try {
-            val logBuilder = StringBuilder()
-            logBuilder.append("FromRadio: {\n")
-            
-            // Log packet if present
-            fromRadio.packet?.let { packet ->
-                logBuilder.append("  packet: {\n")
-                logBuilder.append("    id: ${packet.id?.let { "0x${it.toLong().and(0xFFFFFFFFL).toString(16)}" } ?: "null"},\n")
-                logBuilder.append("    to: ${if (packet.to == MeshProtos.ID_BROADCAST) "BROADCAST" else packet.to?.let { "0x${it.toLong().and(0xFFFFFFFFL).toString(16)}" } ?: "null"},\n")
-                logBuilder.append("    from: ${packet.from?.let { "0x${it.toLong().and(0xFFFFFFFFL).toString(16)}" } ?: "null"},\n")
-                logBuilder.append("    channel: ${packet.channel},\n")
-                logBuilder.append("    hopLimit: ${packet.hopLimit},\n")
-                logBuilder.append("    wantAck: ${packet.wantAck},\n")
-                logBuilder.append("    portNum: ${packet.portNum},\n")
-                logBuilder.append("    payloadSize: ${packet.bytes.size} bytes,\n")
-                
-                // Show payload preview (first 50 bytes as hex + ASCII if printable)
-                val payloadPreview = packet.bytes.take(50).joinToString("") { "%02x".format(it) }
-                val asciiPreview = packet.bytes.take(50).map { 
-                    if (it in 32..126) it.toInt().toChar() else '.' 
-                }.joinToString("")
-                
-                logBuilder.append("    payloadPreview: \"$payloadPreview${if (packet.bytes.size > 50) "..." else ""}\",\n")
-                logBuilder.append("    payloadAscii: \"$asciiPreview${if (packet.bytes.size > 50) "..." else ""}\"\n")
-                logBuilder.append("  },\n")
-            }
-            
-            // Log other fields
-            fromRadio.myInfo?.let {
-                logBuilder.append("  myInfo: { myNodeNum: \"0x${it.myNodeNum.toLong().and(0xFFFFFFFFL).toString(16)}\", hasGps: false },\n")
-            }
-            
-            fromRadio.nodeInfo?.let {
-                logBuilder.append("  nodeInfo: { id: \"0x${it.id.toLong().and(0xFFFFFFFFL).toString(16)}\", longName: \"${it.longName}\", shortName: \"${it.shortName}\" },\n")
-            }
-            
-            fromRadio.configCompleteId?.let {
-                logBuilder.append("  configCompleteId: $it,\n")
-            }
-            
-            fromRadio.logRecord?.let {
-                logBuilder.append("  logRecord: \"$it\",\n")
-            }
-            
-            fromRadio.ackId?.let {
-                logBuilder.append("  ackId: 0x${it.toLong().and(0xFFFFFFFFL).toString(16)},\n")
-            }
-            
-            fromRadio.routingError?.let {
-                logBuilder.append("  routingError: { originalId: 0x${it.originalId.toLong().and(0xFFFFFFFFL).toString(16)}, reason: \"${it.errorReason}\" },\n")
-            }
-            
-            logBuilder.append("}")
-            
-            Log.d(TAG, "RECV_FROM_RADIO: $logBuilder")
-        } catch (e: Exception) {
-            Log.w(TAG, "Error logging FromRadio packet", e)
-        }
-    }
-
     /**
      * Handle outgoing data to radio
      */
@@ -874,7 +668,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
     private fun handleRoutingMessage(packet: MeshProtos.DataPacket) {
         Log.d(TAG, "Received routing message from 0x${packet.from?.let { it.toLong().and(0xFFFFFFFFL).toString(16) } ?: "null"}")
         Log.d(TAG, "Packet ID: 0x${packet.id.toLong().and(0xFFFFFFFFL).toString(16)}")
-        Log.d(TAG, "Raw routing message bytes: ${packet.bytes.joinToString("") { "%02x".format(it) }}")
         
         // For now, just check if this could be an implicit ACK based on the packet structure
         // Many routing protocols send the original packet ID in the routing message
@@ -1053,275 +846,38 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         return loraConfig
     }
     
-    /**
-     * Parse and store Config response, logging details of each config type
-     */
-    private fun parseAndStoreConfig(config: com.geeksville.mesh.ConfigProtos.Config) {
-        try {
-            when {
-                config.hasDevice() -> {
-                    deviceConfig = config.device
-                    Log.i(TAG, "📱 Device Config received:")
-                    Log.i(TAG, "   Role: ${deviceConfig?.role}")
-                    Log.i(TAG, "   Serial enabled: ${deviceConfig?.serialEnabled}")
-                    Log.i(TAG, "   Button GPIO: ${deviceConfig?.buttonGpio}")
-                    Log.i(TAG, "   Node info broadcast: ${deviceConfig?.nodeInfoBroadcastSecs}s")
-                    Log.i(TAG, "   LED heartbeat: ${deviceConfig?.ledHeartbeatDisabled?.let { !it } ?: true}")
-                    Log.i(TAG, "   Disable triple click: ${deviceConfig?.disableTripleClick}")
-                }
-                config.hasPosition() -> {
-                    positionConfig = config.position
-                    Log.i(TAG, "📍 Position Config received:")
-                    Log.i(TAG, "   Position broadcast: ${positionConfig?.positionBroadcastSecs}s")
-                    Log.i(TAG, "   Smart broadcast: ${positionConfig?.positionBroadcastSmartEnabled}")
-                    Log.i(TAG, "   Fixed position: ${positionConfig?.fixedPosition}")
-                    Log.i(TAG, "   GPS update interval: ${positionConfig?.gpsUpdateInterval}s")
-                    Log.i(TAG, "   GPS attempt time: ${positionConfig?.gpsAttemptTime}s")
-                    Log.i(TAG, "   Position flags: ${positionConfig?.positionFlags}")
-                }
-                config.hasPower() -> {
-                    powerConfig = config.power
-                    Log.i(TAG, "⚡ Power Config received:")
-                    Log.i(TAG, "   Power saving: ${powerConfig?.isPowerSaving}")
-                    Log.i(TAG, "   Battery shutdown: ${powerConfig?.onBatteryShutdownAfterSecs}s")
-                    Log.i(TAG, "   ADC multiplier: ${powerConfig?.adcMultiplierOverride}")
-                    Log.i(TAG, "   Wait BT: ${powerConfig?.waitBluetoothSecs}s")
-                    Log.i(TAG, "   SDS time: ${powerConfig?.sdsSecs}s")
-                    Log.i(TAG, "   LS time: ${powerConfig?.lsSecs}s")
-                    Log.i(TAG, "   Min wake: ${powerConfig?.minWakeSecs}s")
-                }
-                config.hasNetwork() -> {
-                    networkConfig = config.network
-                    Log.i(TAG, "🌐 Network Config received:")
-                    Log.i(TAG, "   WiFi enabled: ${networkConfig?.wifiEnabled}")
-                    Log.i(TAG, "   WiFi SSID: '${networkConfig?.wifiSsid}'")
-                    Log.i(TAG, "   Ethernet enabled: ${networkConfig?.ethEnabled}")
-                    Log.i(TAG, "   NTP server: '${networkConfig?.ntpServer}'")
-                    Log.i(TAG, "   IPv4 config: ${networkConfig?.ipv4Config}")
-                }
-                config.hasDisplay() -> {
-                    displayConfig = config.display
-                    Log.i(TAG, "🖥️ Display Config received:")
-                    Log.i(TAG, "   Screen timeout: ${displayConfig?.screenOnSecs}s")
-                    Log.i(TAG, "   Auto carousel: ${displayConfig?.autoScreenCarouselSecs}s")
-                    Log.i(TAG, "   Compass north up: ${displayConfig?.compassNorthTop}")
-                    Log.i(TAG, "   Flip screen: ${displayConfig?.flipScreen}")
-                    Log.i(TAG, "   Units: ${displayConfig?.units}")
-                    Log.i(TAG, "   Display mode: ${displayConfig?.displaymode}")
-                }
-                config.hasLora() -> {
-                    loraConfig = config.lora
-                    Log.i(TAG, "📡 LoRa Config received:")
-                    Log.i(TAG, "   Use preset: ${loraConfig?.usePreset}")
-                    Log.i(TAG, "   Modem preset: ${loraConfig?.modemPreset}")
-                    Log.i(TAG, "   Region: ${loraConfig?.region}")
-                    Log.i(TAG, "   Bandwidth: ${loraConfig?.bandwidth}")
-                    Log.i(TAG, "   Spread factor: ${loraConfig?.spreadFactor}")
-                    Log.i(TAG, "   Coding rate: ${loraConfig?.codingRate}")
-                    Log.i(TAG, "   Frequency offset: ${loraConfig?.frequencyOffset}")
-                    Log.i(TAG, "   Hop limit: ${loraConfig?.hopLimit}")
-                    Log.i(TAG, "   TX enabled: ${loraConfig?.txEnabled}")
-                    Log.i(TAG, "   TX power: ${loraConfig?.txPower}")
-                }
-                config.hasBluetooth() -> {
-                    bluetoothConfig = config.bluetooth
-                    Log.i(TAG, "🔵 Bluetooth Config received:")
-                    Log.i(TAG, "   Enabled: ${bluetoothConfig?.enabled}")
-                    Log.i(TAG, "   Mode: ${bluetoothConfig?.mode}")
-                    Log.i(TAG, "   Fixed PIN: ${bluetoothConfig?.fixedPin}")
-                }
-                config.hasSecurity() -> {
-                    securityConfig = config.security
-                    Log.i(TAG, "🔒 Security Config received:")
-                    Log.i(TAG, "   Public key size: ${securityConfig?.publicKey?.size()} bytes")
-                    Log.i(TAG, "   Private key size: ${securityConfig?.privateKey?.size()} bytes")
-                    Log.i(TAG, "   Serial enabled: ${securityConfig?.serialEnabled}")
-                    Log.i(TAG, "   Debug log API enabled: ${securityConfig?.debugLogApiEnabled}")
-                    Log.i(TAG, "   Is managed: ${securityConfig?.isManaged}")
-                }
-                config.hasSessionkey() -> {
-                    sessionkeyConfig = config.sessionkey
-                    Log.i(TAG, "🔑 Sessionkey Config received - Admin authentication enabled")
-                    Log.w(TAG, "   ⚠️  Note: Sessionkey data is sensitive and handled internally by device")
-                    Log.i(TAG, "   This indicates the device supports admin operations (reboot, factory reset, etc.)")
-                }
-                else -> {
-                    Log.w(TAG, "❓ Unknown Config type received")
-                }
-            }
-            // Poke the UI so cards reading getLoraConfig() / role / region pick up the new value.
-        } catch (e: Exception) {
-            Log.e(TAG, "Error parsing Config: ${e.message}", e)
+    private fun storeConfig(config: com.geeksville.mesh.ConfigProtos.Config) {
+        when {
+            config.hasDevice() -> deviceConfig = config.device
+            config.hasPosition() -> positionConfig = config.position
+            config.hasPower() -> powerConfig = config.power
+            config.hasNetwork() -> networkConfig = config.network
+            config.hasDisplay() -> displayConfig = config.display
+            config.hasLora() -> loraConfig = config.lora
+            config.hasBluetooth() -> bluetoothConfig = config.bluetooth
+            config.hasSecurity() -> securityConfig = config.security
+            config.hasSessionkey() -> sessionkeyConfig = config.sessionkey
         }
     }
-    
-    /**
-     * Parse and store ModuleConfig response, logging details of each module config type
-     */
-    private fun parseAndStoreModuleConfig(moduleConfig: com.geeksville.mesh.ModuleConfigProtos.ModuleConfig) {
-        try {
-            when {
-                moduleConfig.hasMqtt() -> {
-                    mqttConfig = moduleConfig.mqtt
-                    Log.i(TAG, "🔄 MQTT Config received:")
-                    Log.i(TAG, "   Enabled: ${mqttConfig?.enabled}")
-                    if (mqttConfig?.address?.isNotEmpty() == true) {
-                        Log.i(TAG, "   Address: ${mqttConfig?.address}")
-                    }
-                    if (mqttConfig?.username?.isNotEmpty() == true) {
-                        Log.i(TAG, "   Username: ${mqttConfig?.username}")
-                    }
-                    if (mqttConfig?.password?.isNotEmpty() == true) {
-                        Log.i(TAG, "   Password: [REDACTED]")
-                    }
-                    Log.i(TAG, "   Encryption enabled: ${mqttConfig?.encryptionEnabled}")
-                    Log.i(TAG, "   JSON enabled: ${mqttConfig?.jsonEnabled}")
-                    if (mqttConfig?.root?.isNotEmpty() == true) {
-                        Log.i(TAG, "   Root topic: ${mqttConfig?.root}")
-                    }
-                }
-                moduleConfig.hasSerial() -> {
-                    serialConfig = moduleConfig.serial
-                    Log.i(TAG, "🔌 Serial Config received:")
-                    Log.i(TAG, "   Enabled: ${serialConfig?.enabled}")
-                    Log.i(TAG, "   Baud: ${serialConfig?.baud}")
-                    Log.i(TAG, "   Timeout: ${serialConfig?.timeout}")
-                    Log.i(TAG, "   Mode: ${serialConfig?.mode}")
-                    Log.i(TAG, "   RX pin: ${serialConfig?.rxd}")
-                    Log.i(TAG, "   TX pin: ${serialConfig?.txd}")
-                }
-                moduleConfig.hasExternalNotification() -> {
-                    externalNotificationConfig = moduleConfig.externalNotification
-                    Log.i(TAG, "🔔 External Notification Config received:")
-                    Log.i(TAG, "   Enabled: ${externalNotificationConfig?.enabled}")
-                    Log.i(TAG, "   Alert message: ${externalNotificationConfig?.alertMessage}")
-                    Log.i(TAG, "   Alert bell: ${externalNotificationConfig?.alertBell}")
-                    Log.i(TAG, "   Use PWM: ${externalNotificationConfig?.usePwm}")
-                    Log.i(TAG, "   Output pin: ${externalNotificationConfig?.output}")
-                    Log.i(TAG, "   Output duration: ${externalNotificationConfig?.outputMs}ms")
-                }
-                moduleConfig.hasStoreForward() -> {
-                    storeForwardConfig = moduleConfig.storeForward
-                    Log.i(TAG, "📦 Store Forward Config received:")
-                    Log.i(TAG, "   Enabled: ${storeForwardConfig?.enabled}")
-                    Log.i(TAG, "   Heartbeat: ${storeForwardConfig?.heartbeat}")
-                    Log.i(TAG, "   Records: ${storeForwardConfig?.records}")
-                    Log.i(TAG, "   History return max: ${storeForwardConfig?.historyReturnMax}")
-                    Log.i(TAG, "   History return window: ${storeForwardConfig?.historyReturnWindow}")
-                }
-                moduleConfig.hasRangeTest() -> {
-                    rangeTestConfig = moduleConfig.rangeTest
-                    Log.i(TAG, "📏 Range Test Config received:")
-                    Log.i(TAG, "   Enabled: ${rangeTestConfig?.enabled}")
-                    Log.i(TAG, "   Sender: ${rangeTestConfig?.sender}")
-                    Log.i(TAG, "   Save: ${rangeTestConfig?.save}")
-                }
-                moduleConfig.hasTelemetry() -> {
-                    telemetryConfig = moduleConfig.telemetry
-                    Log.i(TAG, "📊 Telemetry Config received:")
-                    Log.i(TAG, "   Device update interval: ${telemetryConfig?.deviceUpdateInterval}s")
-                    Log.i(TAG, "   Environment update interval: ${telemetryConfig?.environmentUpdateInterval}s")
-                    Log.i(TAG, "   Environment measurement: ${telemetryConfig?.environmentMeasurementEnabled}")
-                    Log.i(TAG, "   Environment screen: ${telemetryConfig?.environmentScreenEnabled}")
-                    Log.i(TAG, "   Environment display Fahrenheit: ${telemetryConfig?.environmentDisplayFahrenheit}")
-                }
-                moduleConfig.hasCannedMessage() -> {
-                    cannedMessageConfig = moduleConfig.cannedMessage
-                    Log.i(TAG, "📝 Canned Message Config received:")
-                    Log.i(TAG, "   Enabled: ${cannedMessageConfig?.enabled}")
-                    Log.i(TAG, "   Allow input source: ${cannedMessageConfig?.allowInputSource}")
-                    Log.i(TAG, "   Send bell: ${cannedMessageConfig?.sendBell}")
-                    Log.i(TAG, "   Enabled: ${cannedMessageConfig?.enabled}")
-                    Log.i(TAG, "   Allow input source: ${cannedMessageConfig?.allowInputSource}")
-                }
-                moduleConfig.hasAudio() -> {
-                    audioConfig = moduleConfig.audio
-                    Log.i(TAG, "🔊 Audio Config received:")
-                    Log.i(TAG, "   Codec2 enabled: ${audioConfig?.codec2Enabled}")
-                    Log.i(TAG, "   Bitrate: ${audioConfig?.bitrate}")
-                    Log.i(TAG, "   I2S ws: ${audioConfig?.i2SWs}")
-                    Log.i(TAG, "   I2S sd: ${audioConfig?.i2SSd}")
-                    Log.i(TAG, "   I2S din: ${audioConfig?.i2SDin}")
-                    Log.i(TAG, "   I2S sck: ${audioConfig?.i2SSck}")
-                }
-                moduleConfig.hasRemoteHardware() -> {
-                    remoteHardwareConfig = moduleConfig.remoteHardware
-                    Log.i(TAG, "🎛️ Remote Hardware Config received:")
-                    Log.i(TAG, "   Enabled: ${remoteHardwareConfig?.enabled}")
-                    Log.i(TAG, "   Allow undefined pin access: ${remoteHardwareConfig?.allowUndefinedPinAccess}")
-                    Log.i(TAG, "   Available pins: ${remoteHardwareConfig?.availablePinsCount} items")
-                }
-                moduleConfig.hasNeighborInfo() -> {
-                    neighborInfoConfig = moduleConfig.neighborInfo
-                    Log.i(TAG, "👥 Neighbor Info Config received:")
-                    Log.i(TAG, "   Enabled: ${neighborInfoConfig?.enabled}")
-                    Log.i(TAG, "   Update interval: ${neighborInfoConfig?.updateInterval}s")
-                }
-                moduleConfig.hasAmbientLighting() -> {
-                    ambientLightingConfig = moduleConfig.ambientLighting
-                    Log.i(TAG, "💡 Ambient Lighting Config received:")
-                    Log.i(TAG, "   LED state: ${ambientLightingConfig?.ledState}")
-                    Log.i(TAG, "   Current: ${ambientLightingConfig?.current}mA")
-                    Log.i(TAG, "   Red: ${ambientLightingConfig?.red}")
-                    Log.i(TAG, "   Green: ${ambientLightingConfig?.green}")
-                    Log.i(TAG, "   Blue: ${ambientLightingConfig?.blue}")
-                }
-                moduleConfig.hasDetectionSensor() -> {
-                    detectionSensorConfig = moduleConfig.detectionSensor
-                    Log.i(TAG, "👁️ Detection Sensor Config received:")
-                    Log.i(TAG, "   Enabled: ${detectionSensorConfig?.enabled}")
-                    Log.i(TAG, "   Minimum broadcast secs: ${detectionSensorConfig?.minimumBroadcastSecs}")
-                    Log.i(TAG, "   State broadcast secs: ${detectionSensorConfig?.stateBroadcastSecs}")
-                    Log.i(TAG, "   Send bell: ${detectionSensorConfig?.sendBell}")
-                    Log.i(TAG, "   Name: ${detectionSensorConfig?.name}")
-                    Log.i(TAG, "   Monitor pin: ${detectionSensorConfig?.monitorPin}")
-                    Log.i(TAG, "   Use pullup: ${detectionSensorConfig?.usePullup}")
-                }
-                moduleConfig.hasPaxcounter() -> {
-                    paxcounterConfig = moduleConfig.paxcounter
-                    Log.i(TAG, "👤 Paxcounter Config received:")
-                    Log.i(TAG, "   Enabled: ${paxcounterConfig?.enabled}")
-                    Log.i(TAG, "   Update interval: ${paxcounterConfig?.paxcounterUpdateInterval}s")
-                }
-                else -> {
-                    Log.w(TAG, "❓ Unknown ModuleConfig type received")
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error parsing ModuleConfig: ${e.message}", e)
+
+    private fun storeModuleConfig(config: com.geeksville.mesh.ModuleConfigProtos.ModuleConfig) {
+        when {
+            config.hasMqtt() -> mqttConfig = config.mqtt
+            config.hasSerial() -> serialConfig = config.serial
+            config.hasExternalNotification() -> externalNotificationConfig = config.externalNotification
+            config.hasStoreForward() -> storeForwardConfig = config.storeForward
+            config.hasRangeTest() -> rangeTestConfig = config.rangeTest
+            config.hasTelemetry() -> telemetryConfig = config.telemetry
+            config.hasCannedMessage() -> cannedMessageConfig = config.cannedMessage
+            config.hasAudio() -> audioConfig = config.audio
+            config.hasRemoteHardware() -> remoteHardwareConfig = config.remoteHardware
+            config.hasNeighborInfo() -> neighborInfoConfig = config.neighborInfo
+            config.hasAmbientLighting() -> ambientLightingConfig = config.ambientLighting
+            config.hasDetectionSensor() -> detectionSensorConfig = config.detectionSensor
+            config.hasPaxcounter() -> paxcounterConfig = config.paxcounter
         }
     }
-    
-    /**
-     * Parse and store Channel response
-     */
-    private fun parseAndStoreChannel(channel: com.geeksville.mesh.ChannelProtos.Channel) {
-        try {
-            channelDatabase[channel.index] = channel
-            Log.i(TAG, "📻 Channel Config received:")
-            Log.i(TAG, "   Index: ${channel.index}")
-            if (channel.hasSettings()) {
-                val settings = channel.settings
-                Log.i(TAG, "   Name: '${settings.name}'")
-                if (settings.psk.size() > 0) {
-                    Log.i(TAG, "   PSK: ${settings.psk.size()} bytes [ENCRYPTED]")
-                } else {
-                    Log.i(TAG, "   PSK: [NONE - Open channel]")
-                }
-                if (settings.hasModuleSettings()) {
-                    Log.i(TAG, "   Module settings configured")
-                } else {
-                    Log.i(TAG, "   No module settings")
-                }
-                Log.i(TAG, "   Uplink enabled: ${settings.uplinkEnabled}")
-                Log.i(TAG, "   Downlink enabled: ${settings.downlinkEnabled}")
-            }
-            Log.i(TAG, "   Role: ${channel.role}")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error parsing Channel: ${e.message}", e)
-        }
-    }
-    
+
     /**
      * Start processing incoming and outgoing messages
      */
@@ -1381,18 +937,12 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
                     // Read by [MeshNodes].
                     MeshProtos.PORTNUMS_NODEINFO_APP, MeshProtos.PORTNUMS_POSITION_APP -> {}
                     MeshProtos.PORTNUMS_PRIVATE_APP -> notifyFilePacket(packet)
-                    MeshProtos.PORTNUMS_ATAK_PLUGIN -> {
-                        Log.i(TAG, "Received ATAK Plugin message")
-                        notifyAtakPluginMessage(packet.bytes, packet.from?.toString())
-                    }
-                    MeshProtos.PORTNUMS_ATAK_PLUGIN_V2 -> {
-                        Log.i(TAG, "Received ATAK Plugin V2 message (${packet.bytes.size} bytes)")
-                        notifyAtakPluginV2Message(packet.bytes, packet.from?.toString())
-                    }
-                    MeshProtos.PORTNUMS_ATAK_FORWARDER -> {
-                        Log.i(TAG, "Received ATAK Forwarder message")
-                        notifyAtakForwarderMessage(packet.bytes, packet.from?.toString())
-                    }
+                    MeshProtos.PORTNUMS_ATAK_PLUGIN ->
+                        notifyTak(packet) { it.onAtakPluginMessage(packet.bytes, packet.from?.toString()) }
+                    MeshProtos.PORTNUMS_ATAK_PLUGIN_V2 ->
+                        notifyTak(packet) { it.onAtakPluginV2Message(packet.bytes, packet.from?.toString()) }
+                    MeshProtos.PORTNUMS_ATAK_FORWARDER ->
+                        notifyTak(packet) { it.onAtakForwarderMessage(packet.bytes, packet.from?.toString()) }
                     MeshProtos.PORTNUMS_ADMIN -> {
                         Log.i(TAG, "Received Admin message")
                         handleAdminMessage(packet)
@@ -1419,12 +969,11 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
             
             fromRadio.nodeInfo != null -> {
                 val nodeInfo = fromRadio.nodeInfo
-                Log.i(TAG, "Received NodeInfo: ${nodeInfo.longName} (0x${nodeInfo.id.toLong().and(0xFFFFFFFFL).toString(16)})")
+                Log.i(TAG, "Received NodeInfo of 0x${nodeInfo.id.toString(16)}")
                 
                 // Check if this is our own node and update the stored device name
                 myNodeInfo?.let { myInfo ->
                     if (nodeInfo.id == myInfo.myNodeNum) {
-                        Log.i(TAG, "Received NodeInfo for our own device: ${nodeInfo.longName}")
                         updateStoredDeviceName(nodeInfo.longName)
                     }
                 }
@@ -1437,17 +986,17 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
             
             fromRadio.config != null -> {
                 Log.i(TAG, "Received Config response from device")
-                parseAndStoreConfig(fromRadio.config)
+                storeConfig(fromRadio.config)
             }
             
             fromRadio.moduleConfig != null -> {
                 Log.i(TAG, "Received ModuleConfig response from device")
-                parseAndStoreModuleConfig(fromRadio.moduleConfig)
+                storeModuleConfig(fromRadio.moduleConfig)
             }
             
             fromRadio.channel != null -> {
                 Log.i(TAG, "Received Channel response from device")
-                parseAndStoreChannel(fromRadio.channel)
+                channelDatabase[fromRadio.channel.index] = fromRadio.channel
             }
             
             fromRadio.rebooted -> {
@@ -1478,10 +1027,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
                 }
             }
             
-            fromRadio.logRecord != null -> {
-                Log.d(TAG, "Device log: ${fromRadio.logRecord}")
-            }
-
             fromRadio.lockdownStatus != null -> {
                 lockdownCoordinator.handleLockdownStatus(fromRadio.lockdownStatus)
             }
@@ -1560,45 +1105,20 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         }
     }
 
-    /**
-     * Notify handlers of ATAK Plugin message
-     */
-    private fun notifyAtakPluginMessage(data: ByteArray, fromNode: String?) {
+    /** Hand over TAK data, unless it may come from a stranger. */
+    private fun notifyTak(packet: MeshProtos.DataPacket, deliver: (AtakMessageHandler) -> Unit) {
+        val from = packet.from ?: return
+        Log.i(TAG, "Received TAK data on port ${packet.portNum} (${packet.bytes.size} bytes)")
         atakMessageHandlers.forEach { handler ->
             try {
-                handler.onAtakPluginMessage(data, fromNode)
+                if (handler.acceptsTak(from, packet.channel, packet.privately)) deliver(handler)
+                else Log.w(TAG, "Not from the team, ignored")
             } catch (e: Exception) {
-                Log.e(TAG, "Error in ATAK Plugin message handler", e)
-            }
-        }
-    }
-    
-    /**
-     * Notify handlers of ATAK Plugin V2 message (port 78)
-     */
-    private fun notifyAtakPluginV2Message(data: ByteArray, fromNode: String?) {
-        atakMessageHandlers.forEach { handler ->
-            try {
-                handler.onAtakPluginV2Message(data, fromNode)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in ATAK Plugin V2 message handler", e)
+                Log.e(TAG, "Error in the handler of port ${packet.portNum}", e)
             }
         }
     }
 
-    /**
-     * Notify handlers of ATAK Forwarder message
-     */
-    private fun notifyAtakForwarderMessage(data: ByteArray, fromNode: String?) {
-        atakMessageHandlers.forEach { handler ->
-            try {
-                handler.onAtakForwarderMessage(data, fromNode)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in ATAK Forwarder message handler", e)
-            }
-        }
-    }
-    
     /**
      * Called when BLE is connected and ready for configuration
      */
@@ -1676,7 +1196,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
     private fun startTextQueue() {
         scope.launch {
             for (toRadio in outgoingTexts) {
-                logToRadioPacket(toRadio)
                 outgoingMessages.send(toRadio)
                 delay(TEXT_GAP_MS)
             }
@@ -1853,7 +1372,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
      * Send ToRadio message to device
      */
     fun sendToRadio(toRadio: MeshProtos.ToRadio) {
-        logToRadioPacket(toRadio)
         // The one queue to the radio keeps the order, and sends each message once.
         outgoingMessages.trySend(toRadio)
     }
@@ -2188,7 +1706,6 @@ class MeshtasticManager(private val context: Context) : RadioCallback {
         }
         
         val toRadio = MeshProtos.ToRadio(packet = packet)
-        logToRadioPacket(toRadio)
         
         scope.launch {
             outgoingMessages.send(toRadio)

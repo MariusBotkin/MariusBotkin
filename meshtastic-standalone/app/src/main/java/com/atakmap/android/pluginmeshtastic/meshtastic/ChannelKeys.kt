@@ -52,6 +52,10 @@ object ChannelKeys {
     fun fromPassword(password: String): ByteString =
         ByteString.copyFrom(MessageDigest.getInstance("SHA-256").digest(password.toByteArray(Charsets.UTF_8)))
 
+    /** Why this password must not be used, or null. */
+    fun passwordProblem(password: String): String? =
+        if (password.length < 12) "12 caractères au moins : un mot de passe court se devine." else null
+
     fun format(key: ByteString): String = Base64.encode(key.toByteArray())
 
     /** A key typed or pasted as base64; null when it is not a key a radio accepts. */
@@ -75,6 +79,9 @@ object ChannelKeys {
 object ChannelLink {
     private const val BASE = "https://meshtastic.org/e/#"
 
+    /** Eight channels take some 700 characters. */
+    private const val MAX_LINK = 4096
+
     class Import(val settings: List<ChannelSettings>, val lora: LoRaConfig?, val addOnly: Boolean)
 
     fun encode(channels: List<Channel>, lora: LoRaConfig): String {
@@ -86,6 +93,7 @@ object ChannelLink {
 
     fun decode(link: String): Import? {
         val clean = link.trim()
+        if (clean.length > MAX_LINK) return null
         val hash = clean.indexOf('#')
         if (hash < 0 || !clean.substring(0, hash).contains("meshtastic.org/e/", ignoreCase = true)) return null
         // Some versions put the option after the data: "#CgM...?add=true".

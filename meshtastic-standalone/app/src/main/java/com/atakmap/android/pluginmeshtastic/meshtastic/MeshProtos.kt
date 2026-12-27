@@ -51,7 +51,9 @@ object MeshProtos {
         val hopLimit: Int = 3,
         val wantResponse: Boolean = false,
         /** Everything else waiting in the radio goes first. */
-        val background: Boolean = false
+        val background: Boolean = false,
+        /** Encrypted for this radio alone. Such a packet says nothing about a channel. */
+        val privately: Boolean = false
     ) {
         companion object {
             private var packetIdCounter = 0x10000000 + java.security.SecureRandom().nextInt()
@@ -221,17 +223,9 @@ object MeshProtos {
                                     
                                     // Check if this is a routing acknowledgment
                                     if (decoded.portnumValue == Portnums.PortNum.ROUTING_APP_VALUE) {
-                                        android.util.Log.d("MeshProtos", "Found port 5 (ROUTING_APP) packet - attempting to parse as routing message")
-                                        android.util.Log.d("MeshProtos", "Payload bytes: ${decoded.payload.toByteArray().joinToString("") { "%02x".format(it) }}")
                                         // Parse the routing packet to determine if it's an ACK or error
                                         try {
                                             val routing = MeshProtos.Routing.parseFrom(decoded.payload)
-                                            android.util.Log.d("MeshProtos", "Successfully parsed Routing message")
-                                            android.util.Log.d("MeshProtos", "Routing hasErrorReason: ${routing.hasErrorReason()}")
-                                            if (routing.hasErrorReason()) {
-                                                android.util.Log.d("MeshProtos", "Routing errorReason: ${routing.errorReason}")
-                                            }
-                                            
                                             // The request_id field in the Data message should tell us which original packet this is about
                                             val originalPacketId = if (decoded.requestId != 0) decoded.requestId else meshPacket.id
                                             
@@ -272,7 +266,8 @@ object MeshProtos {
                                                 portNum = decoded.portnumValue,
                                                 channel = meshPacket.channel,
                                                 hopLimit = meshPacket.hopLimit,
-                                                wantAck = meshPacket.wantAck
+                                                wantAck = meshPacket.wantAck,
+                                                privately = meshPacket.pkiEncrypted
                                             )
                                         )
                                     }
@@ -368,7 +363,6 @@ object MeshProtos {
                         }
                     }
                 } catch (e: Exception) {
-                    e.printStackTrace()
                     null
                 }
             }

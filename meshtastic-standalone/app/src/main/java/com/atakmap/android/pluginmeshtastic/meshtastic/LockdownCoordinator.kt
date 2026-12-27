@@ -180,7 +180,7 @@ class LockdownCoordinator(
                 setStable(LockdownState.Locked(reason))
                 return
             }
-            Log.i(TAG, "Auto-replaying cached passphrase for $address (reason=$reason)")
+            Log.i(TAG, "Auto-replaying cached passphrase (reason=$reason)")
             stableState = LockdownState.Locked(reason)
             wasAutoAttempt = true
             pendingAction = LockdownAction.UNLOCK
@@ -200,7 +200,7 @@ class LockdownCoordinator(
         val passphrase = pendingPassphrase
         if (address != null && passphrase != null && pendingAction != LockdownAction.DISABLE) {
             passphraseStore.savePassphrase(address, passphrase, pendingBoots, pendingHours, pendingSessionSeconds)
-            Log.i(TAG, "Saved passphrase for $address")
+            Log.i(TAG, "Saved passphrase")
         }
         clearPending()
         val wasAuthorized = _sessionAuthorized.value

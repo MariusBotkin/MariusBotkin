@@ -287,7 +287,7 @@ class MeshtasticBleScanner(private val context: Context) {
             _discoveredDevices.value = deviceMap.toMap()
             
             if (isMeshtastic) {
-                Log.d(TAG, "Found Meshtastic device: ${meshtasticDevice.name} (${meshtasticDevice.address}) RSSI: $rssi")
+                Log.d(TAG, "Found a Meshtastic device, RSSI: $rssi")
             }
         }
     }

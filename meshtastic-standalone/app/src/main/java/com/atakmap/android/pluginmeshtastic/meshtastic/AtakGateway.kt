@@ -199,7 +199,10 @@ class AtakGateway(private val map: MapView, private val output: Output) : MeshCh
     fun onMeshEvent(event: CotEvent, node: Int?) = receive(event, node?.toUInt())
 
     private fun receive(event: CotEvent, node: UInt?) {
-        if (event.uid == MapView.getDeviceUid()) return // never let the mesh move our own marker
+        if (MeshEvents.refused(event.type, event.uid, MapView.getDeviceUid())) {
+            Log.w(TAG, "Refused an event of type ${event.type}")
+            return
+        }
         if (event.type?.startsWith(CHAT) != true) {
             val callsign = event.detail?.getFirstChildByName(0, "contact")?.getAttribute("callsign")
             if (event.type?.startsWith("a-f-") == true) {

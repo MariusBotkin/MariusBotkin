@@ -16,10 +16,7 @@ import java.util.concurrent.TimeUnit
 import com.geeksville.mesh.ATAKProtos
 import com.geeksville.mesh.ConfigProtos.Config.DeviceConfig.Role
 import com.google.protobuf.InvalidProtocolBufferException
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.zip.GZIPInputStream
 
 /**
  * Bridge between ATAK and Meshtastic for message exchange
@@ -103,16 +100,8 @@ class AtakMeshtasticBridge(
         AtakPreferences.getInstance(context)
     }
     
-    // Chunk reassembly state - only one active session at a time
-    data class ChunkSession(
-        val totalChunks: Int,
-        val totalSize: Int,
-        val chunks: MutableMap<Int, ByteArray> = mutableMapOf(),
-        val startTime: Long = System.currentTimeMillis()
-    )
-    
-    private var activeChunkSession: ChunkSession? = null
-    private val CHUNK_SESSION_TIMEOUT = 60000L // 60 seconds timeout for chunk sessions
+    /** Events of the older plugins, which come in pieces. */
+    private val cotChunks = CotChunks()
     
     // Message statistics
     private var messagesSentSuccessfully = 0
@@ -206,7 +195,6 @@ class AtakMeshtasticBridge(
         
         // Set up callback to update device name when NodeInfo is received
         meshtasticManager?.setDeviceNameUpdateCallback { longName ->
-            Log.i(TAG, "NodeInfo callback triggered with longName: '$longName'")
             updateStoredDeviceName(longName)
         }
 
@@ -236,7 +224,7 @@ class AtakMeshtasticBridge(
             }
         }
         preferences.set(PREF_AUTO_RECONNECT, true)
-        Log.i(TAG, "Saved connection info: type=$type, address=$address")
+        Log.i(TAG, "Saved connection info: type=$type")
     }
     
     /** The radio said how it is called: remember it for the next time. */
@@ -264,7 +252,7 @@ class AtakMeshtasticBridge(
                     val name = preferences.get(PREF_LAST_BT_NAME, null as String?)
                     
                     if (address != null) {
-                        Log.i(TAG, "Auto-reconnecting to Bluetooth device: $name ($address)")
+                        Log.i(TAG, "Auto-reconnecting to the last Bluetooth device")
                         try {
                             connectBluetooth(address)
                             Log.i(TAG, "Auto-reconnect to Bluetooth device initiated")
@@ -712,6 +700,18 @@ class AtakMeshtasticBridge(
         Log.w(TAG, "TAK traffic held back: the primary channel is public or not known yet")
         return false
     }
+
+    private var strangerWarned = false
+
+    /** The other direction: TAK data from a channel that everybody can write on stays out of ATAK. */
+    override fun acceptsTak(from: UInt, channel: Int, privately: Boolean): Boolean {
+        if (chat?.takTrusted(from, channel, privately) == true) return true
+        if (!strangerWarned && getChannels().isNotEmpty()) {
+            strangerWarned = true
+            scope.launch(Dispatchers.Main) { Toast.makeText(context, STRANGER_IGNORED, Toast.LENGTH_LONG).show() }
+        }
+        return false
+    }
     
     /**
      * Send raw ATAK plugin message (protobuf format) with retry on failure
@@ -773,10 +773,7 @@ class AtakMeshtasticBridge(
         // Send directly on port 72 (ATAK_PLUGIN) using protobuf format with enhanced callback
         meshtasticManager?.sendAtakPluginMessageWithErrorDetails(data, destNode, enhancedCallback)
         
-        // Log hex dump for debugging
-        val hexString = data.joinToString("") { "%02x".format(it) }
         Log.d(TAG, "Sent ATAK protobuf message: ${data.size} bytes")
-        Log.d(TAG, "Sent data hex: $hexString")
     }
     
     /**
@@ -1120,37 +1117,6 @@ class AtakMeshtasticBridge(
     override fun onAtakPluginMessage(data: ByteArray, fromNode: String?) {
         Log.i(TAG, "Received ATAK Plugin message from $fromNode: ${data.size} bytes")
         
-        // Log hex dump for debugging
-        val hexString = data.joinToString("") { "%02x".format(it) }
-        Log.d(TAG, "Received data hex: $hexString")
-        
-        // Also log first few bytes as ASCII to check for any obvious issues
-        val asciiPreview = data.take(50).map { 
-            if (it in 32..126) it.toInt().toChar() else '.' 
-        }.joinToString("")
-        Log.d(TAG, "Received data ASCII preview: $asciiPreview")
-        
-        // Check first few bytes to see if this looks like a protobuf
-        if (data.size >= 2) {
-            val firstByte = data[0].toInt() and 0xFF
-            val secondByte = data[1].toInt() and 0xFF
-            Log.d(TAG, "First two bytes: 0x%02x 0x%02x".format(firstByte, secondByte))
-            
-            // Protobuf messages typically start with a field tag (field_number << 3 | wire_type)
-            // For TAKPacket, common first fields would be:
-            // - is_compressed (field 1, type bool/varint) = 0x08
-            // - contact (field 2, type message) = 0x12
-            // - group (field 3, type message) = 0x1a
-            // - status (field 4, type message) = 0x22
-            // - pli (field 5, type message) = 0x2a
-            
-            val expectedStarts = listOf(0x08, 0x12, 0x1a, 0x22, 0x2a, 0x32, 0x3a, 0x42)
-            if (firstByte !in expectedStarts) {
-                Log.w(TAG, "WARNING: First byte 0x%02x doesn't match expected TAKPacket field tags".format(firstByte))
-                Log.w(TAG, "Expected one of: ${expectedStarts.joinToString { "0x%02x".format(it) }}")
-            }
-        }
-
         // Check for duplicate
         if (isDuplicateMessage(data, fromNode)) {
             Log.d(TAG, "Ignoring duplicate message")
@@ -1187,19 +1153,8 @@ class AtakMeshtasticBridge(
                 }
                 !takPacket.detail.isEmpty -> {
                     Log.d(TAG, "Processing CoT detail XML")
-                    val detailData = if (takPacket.isCompressed) {
-                        // Decompress the detail payload
-                        val decompressed = decompressData(takPacket.detail.toByteArray())
-                        if (decompressed != null) {
-                            Log.d(TAG, "Decompressed detail from ${takPacket.detail.size()} to ${decompressed.size} bytes")
-                            decompressed
-                        } else {
-                            Log.w(TAG, "Failed to decompress detail, using raw data")
-                            takPacket.detail.toByteArray()
-                        }
-                    } else {
-                        takPacket.detail.toByteArray()
-                    }
+                    val detail = takPacket.detail.toByteArray()
+                    val detailData = (if (takPacket.isCompressed) CotChunks.gunzip(detail) else null) ?: detail
                     cotHandlers.forEach { it.handleCoT(detailData, fromNode) }
                 }
                 else -> {
@@ -1222,8 +1177,6 @@ class AtakMeshtasticBridge(
         status: ATAKProtos.Status?,
         fromNode: String?
     ) {
-        Log.d(TAG, "PLI from ${contact?.callsign ?: fromNode}: lat=${pli.latitudeI / 1e7}, lon=${pli.longitudeI / 1e7}, alt=${pli.altitude}m")
-        
         // Convert PLI to CoT XML format for ATAK integration
         val lat = pli.latitudeI / 1e7
         val lon = pli.longitudeI / 1e7
@@ -1255,236 +1208,13 @@ class AtakMeshtasticBridge(
      * Handle incoming ATAK Forwarder message (port 257) - Chunked CoTs
      */
     override fun onAtakForwarderMessage(data: ByteArray, fromNode: String?) {
-        try {
-            // Check if this is a text-based control message (CHK_, END) or binary chunk data
-            // Control messages are small and start with ASCII characters
-            val isControlMessage = data.size < 50 && 
-                (data.size >= 4 && data[0] == 'C'.toByte() && data[1] == 'H'.toByte() && data[2] == 'K'.toByte() && data[3] == '_'.toByte()) ||
-                (data.size == 3 && data[0] == 'E'.toByte() && data[1] == 'N'.toByte() && data[2] == 'D'.toByte())
-            
-            if (isControlMessage) {
-                // Safe to convert control messages to string
-                val message = String(data, StandardCharsets.UTF_8)
-                Log.d(TAG, "ATAK Forwarder control message from $fromNode: $message")
-                Log.i(TAG, "=== CHUNK DEBUG: Control message received ===")
-                
-                when {
-                    // Initial chunk header: CHK_totalChunks_totalSize
-                    message.startsWith("CHK_") -> {
-                        Log.i(TAG, "=== CHUNK DEBUG: Processing CHK header: $message ===")
-                        val parts = message.substring(4).split("_")
-                        if (parts.size == 2) {
-                            val totalChunks = parts[0].toInt()
-                            val totalSize = parts[1].toInt()
-                            
-                            // Check and clean up old session if it exists
-                            cleanupOldSession()
-                            
-                            // Create new chunk session
-                            activeChunkSession = ChunkSession(totalChunks, totalSize)
-                            
-                            Log.i(TAG, "Started chunk session: $totalChunks chunks, $totalSize bytes total")
-                        }
-                    }
-                    
-                    // END marker
-                    message == "END" -> {
-                    Log.i(TAG, "=== CHUNK DEBUG: Processing END marker ===")
-                    val session = activeChunkSession
-                    
-                    if (session != null) {
-                        Log.i(TAG, "=== CHUNK DEBUG: Session exists with ${session.chunks.size}/${session.totalChunks} chunks ===")
-                        // Verify we have all chunks (this might be redundant if auto-assembly already processed)
-                        if (session.chunks.size == session.totalChunks) {
-                            Log.i(TAG, "=== CHUNK DEBUG: All chunks received, reassembling via END marker ===")
-                            // Reassemble the data
-                            val reassembled = reassembleChunks(session)
-                            
-                            if (reassembled != null) {
-                                Log.i(TAG, "=== CHUNK DEBUG: Successfully reassembled ${reassembled.size} bytes via END marker ===")
-                                
-                                // Decompress and process the CoT
-                                processReassembledCoT(reassembled, fromNode)
-                            } else {
-                                Log.e(TAG, "=== CHUNK DEBUG: Reassembly failed ===")
-                            }
-                        } else {
-                            Log.w(TAG, "=== CHUNK DEBUG: Session ended but only received ${session.chunks.size}/${session.totalChunks} chunks ===")
-                        }
-                        
-                        // Clean up session
-                        activeChunkSession = null
-                    } else {
-                        Log.i(TAG, "=== CHUNK DEBUG: Received END marker but no active session - likely already auto-assembled ===")
-                    }
-                }
-                
-                }
-            } else {
-                // Binary chunk data: index_data  
-                // Parse the chunk index from the first bytes until underscore
-                Log.d(TAG, "ATAK Forwarder binary chunk from $fromNode: ${data.size} bytes")
-                Log.i(TAG, "=== CHUNK DEBUG: Binary chunk received, size: ${data.size} bytes ===")
-                
-                if (activeChunkSession != null) {
-                    Log.i(TAG, "=== CHUNK DEBUG: Active session found, processing chunk ===")
-                    // Find the underscore separator
-                    var underscoreIndex = -1
-                    for (i in 0 until minOf(10, data.size)) { // Check first 10 bytes max for underscore
-                        if (data[i] == '_'.toByte()) {
-                            underscoreIndex = i
-                            break
-                        }
-                    }
-                    
-                    if (underscoreIndex > 0) {
-                        try {
-                            // Parse chunk index from ASCII bytes
-                            val indexStr = String(data, 0, underscoreIndex, StandardCharsets.UTF_8)
-                            val chunkIndex = indexStr.toInt()
-                            
-                            // Extract the binary data portion (everything after underscore)
-                            val headerLength = underscoreIndex + 1
-                            val chunkData = ByteArray(data.size - headerLength)
-                            System.arraycopy(data, headerLength, chunkData, 0, chunkData.size)
-                            
-                            // Store the chunk
-                            activeChunkSession!!.chunks[chunkIndex] = chunkData
-                            
-                            Log.d(TAG, "Received chunk $chunkIndex/${activeChunkSession!!.totalChunks} (${chunkData.size} bytes)")
-                            Log.i(TAG, "=== CHUNK DEBUG: Stored chunk $chunkIndex, session now has ${activeChunkSession!!.chunks.size}/${activeChunkSession!!.totalChunks} chunks ===")
-                            
-                            // Check if we have all chunks - auto-assemble without waiting for END marker
-                            if (activeChunkSession!!.chunks.size == activeChunkSession!!.totalChunks) {
-                                Log.i(TAG, "=== CHUNK DEBUG: All chunks received! Auto-assembling without waiting for END marker ===")
-                                
-                                // Reassemble the data
-                                val reassembled = reassembleChunks(activeChunkSession!!)
-                                
-                                if (reassembled != null) {
-                                    Log.i(TAG, "=== CHUNK DEBUG: Successfully auto-reassembled ${reassembled.size} bytes ===")
-                                    
-                                    // Process the reassembled CoT immediately
-                                    processReassembledCoT(reassembled, fromNode)
-                                } else {
-                                    Log.e(TAG, "=== CHUNK DEBUG: Auto-reassembly failed ===")
-                                }
-                                
-                                // Clean up session immediately after processing
-                                activeChunkSession = null
-                                Log.i(TAG, "=== CHUNK DEBUG: Session cleaned up after auto-assembly ===")
-                            }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse chunk header: $e")
-                        }
-                    } else {
-                        Log.w(TAG, "Invalid chunk format - no underscore found")
-                    }
-                } else {
-                    Log.w(TAG, "Received chunk data but no active session")
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error handling ATAK Forwarder message", e)
-        }
-    }
-    
-    /**
-     * Reassemble chunks into complete data
-     */
-    private fun reassembleChunks(session: ChunkSession): ByteArray? {
-        return try {
-            val outputStream = ByteArrayOutputStream()
-            
-            // Reassemble in order
-            for (i in 0 until session.totalChunks) {
-                val chunk = session.chunks[i]
-                if (chunk != null) {
-                    outputStream.write(chunk)
-                } else {
-                    Log.e(TAG, "Missing chunk $i in active session")
-                    return null
-                }
-            }
-            
-            val result = outputStream.toByteArray()
-            
-            // Verify size matches expected
-            if (result.size != session.totalSize) {
-                Log.e(TAG, "Reassembled size ${result.size} doesn't match expected ${session.totalSize}")
-                return null
-            }
-            
-            result
-        } catch (e: Exception) {
-            Log.e(TAG, "Error reassembling chunks", e)
-            null
-        }
-    }
-    
-    /**
-     * Process reassembled and compressed CoT
-     */
-    private fun processReassembledCoT(compressedData: ByteArray, fromNode: String?) {
-        try {
-            // Decompress the data (GZIP)
-            val decompressed = decompressGzip(compressedData)
-            
-            if (decompressed != null) {
-                Log.i(TAG, "=== CHUNK DEBUG: Decompressed CoT from ${compressedData.size} to ${decompressed.size} bytes ===")
-                
-                // Validate it's valid XML by converting to string and checking for CoT markers
-                val xmlString = String(decompressed, StandardCharsets.UTF_8)
-                Log.d(TAG, "Decompressed CoT XML preview: ${xmlString.take(200)}...")
-                
-                if (xmlString.contains("<event") && xmlString.contains("</event>")) {
-                    Log.i(TAG, "=== CHUNK DEBUG: Valid CoT XML detected, dispatching to ${atakForwarderHandlers.size} ATAK Forwarder handlers ===")
-                    // Send to ATAK Forwarder handlers - they will handle any CoT type without PLI-specific processing
-                    atakForwarderHandlers.forEach { it.handleAtakForwarder(decompressed, fromNode) }
-                } else {
-                    Log.e(TAG, "=== CHUNK DEBUG: Invalid CoT XML after decompression - missing event tags ===")
-                    Log.e(TAG, "Full decompressed content: $xmlString")
-                }
-            } else {
-                Log.e(TAG, "Failed to decompress CoT data")
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error processing reassembled CoT", e)
-        }
-    }
-    
-    /**
-     * Decompress GZIP data
-     */
-    private fun decompressGzip(compressed: ByteArray): ByteArray? {
-        return try {
-            val inputStream = GZIPInputStream(ByteArrayInputStream(compressed))
-            val outputStream = ByteArrayOutputStream()
-            
-            val buffer = ByteArray(1024)
-            var len: Int
-            while (inputStream.read(buffer).also { len = it } != -1) {
-                outputStream.write(buffer, 0, len)
-            }
-            
-            inputStream.close()
-            outputStream.toByteArray()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error decompressing GZIP data", e)
-            null
-        }
-    }
-    
-    /**
-     * Clean up old chunk session
-     */
-    private fun cleanupOldSession() {
-        val session = activeChunkSession
-        if (session != null) {
-            val now = System.currentTimeMillis()
-            if (now - session.startTime > CHUNK_SESSION_TIMEOUT) {
-                Log.w(TAG, "Removing timed-out chunk session")
-                activeChunkSession = null
+        val event = cotChunks.onPacket(fromNode, data) ?: return
+        Log.i(TAG, "Received an event in pieces from $fromNode (${event.size} bytes)")
+        atakForwarderHandlers.forEach { handler ->
+            try {
+                handler.handleAtakForwarder(event, fromNode)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error in ATAK Forwarder handler", e)
             }
         }
     }
@@ -1580,31 +1310,6 @@ class AtakMeshtasticBridge(
                     else -> {}
                 }
             }
-        }
-    }
-    
-    /**
-     * Decompress GZIP compressed data
-     */
-    private fun decompressData(compressedData: ByteArray): ByteArray? {
-        return try {
-            val inputStream = GZIPInputStream(ByteArrayInputStream(compressedData))
-            val outputStream = ByteArrayOutputStream()
-            
-            val buffer = ByteArray(1024)
-            var len: Int
-            while (inputStream.read(buffer).also { len = it } != -1) {
-                outputStream.write(buffer, 0, len)
-            }
-            
-            inputStream.close()
-            val result = outputStream.toByteArray()
-            outputStream.close()
-            
-            result
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to decompress data", e)
-            null
         }
     }
 }

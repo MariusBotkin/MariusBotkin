@@ -255,7 +255,7 @@ class RadioSettingsPane(private val ui: PaneViews, atak: Context, private val br
             "Renommer" to { askChannelName(channel) }
         )
         if (protection == ChannelKeys.Protection.PRIVATE && !channel.settings.psk.isEmpty) {
-            items.add("Copier la clé" to { ui.copy("Clé du canal", ChannelKeys.format(channel.settings.psk)) })
+            items.add("Copier la clé" to { ui.copySecret("Clé du canal", ChannelKeys.format(channel.settings.psk)) })
         }
         if (channel.role == Channel.Role.SECONDARY) {
             items.add("Supprimer ce canal" to { edit { it.withoutChannel(channel.index) } })
@@ -274,8 +274,7 @@ class RadioSettingsPane(private val ui: PaneViews, atak: Context, private val br
             (if (channel.role == Channel.Role.PRIMARY) "Le canal prend le nom TAK, comme avec le plugin Meshtastic officiel. " else "") +
             "Prends un mot de passe long, au moins 12 caractères.", "") { typed ->
         val password = typed.trim()
-        if (password.length < 8) "8 caractères au moins."
-        else {
+        ChannelKeys.passwordProblem(password) ?: run {
             change(channel) {
                 psk = ChannelKeys.fromPassword(password)
                 if (channel.role == Channel.Role.PRIMARY) name = "TAK"
@@ -329,7 +328,7 @@ class RadioSettingsPane(private val ui: PaneViews, atak: Context, private val br
         val link = ChannelLink.encode(current.channels, current.lora)
         ui.menuOf("Partager les canaux", listOf(
             Choice("Envoyer le lien…") { ui.share("Canaux Meshtastic", link) },
-            Choice("Copier le lien") { ui.copy("Canaux Meshtastic", link) }
+            Choice("Copier le lien") { ui.copySecret("Canaux Meshtastic", link) }
         ), "Ce lien contient tes clés : envoie-le seulement aux personnes du groupe.")
     }
 
@@ -429,8 +428,8 @@ class RadioSettingsPane(private val ui: PaneViews, atak: Context, private val br
         ui.toggle(container, "Montrer les messages radio dans ATAK",
             "Ceux des gens sans ATAK arrivent dans « All Chat Rooms », leurs messages privés dans tes contacts.",
             options.showInAtak()) { bridge.setChatOption(AtakMeshtasticBridge.PREF_CHAT_IN_ATAK, it) }
-        ui.toggle(container, "Émettre sur un canal public",
-            "Déconseillé : n'importe qui à portée pourrait lire ta position et tes messages.",
+        ui.toggle(container, "TAK sur un canal public",
+            "Déconseillé : n'importe qui à portée pourrait lire ta position et tes messages, ou mettre de faux points sur ta carte.",
             options.allowPublic(), PaneViews.WARNING) { bridge.setChatOption(AtakMeshtasticBridge.PREF_ALLOW_PUBLIC, it) }
     }
 

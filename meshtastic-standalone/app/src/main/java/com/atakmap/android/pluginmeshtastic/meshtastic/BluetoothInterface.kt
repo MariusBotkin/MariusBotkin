@@ -83,7 +83,7 @@ class BluetoothInterface(
                     val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
                     if (device?.address == deviceAddress) {
                         val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
-                        Log.i(TAG, "Bond state changed for $deviceAddress: $bondState")
+                        Log.i(TAG, "Bond state changed: $bondState")
                         
                         when (bondState) {
                             BluetoothDevice.BOND_BONDED -> {
@@ -374,7 +374,7 @@ class BluetoothInterface(
         
         // Start with auto-connect=false for faster initial connection (like Meshtastic-Android)
         // Will fall back to auto-connect=true if this fails
-        Log.i(TAG, "Device $deviceAddress bond state: ${device.bondState}")
+        Log.i(TAG, "Bond state: ${device.bondState}")
         bluetoothGatt = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
             device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         } else {

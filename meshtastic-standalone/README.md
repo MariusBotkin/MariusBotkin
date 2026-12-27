@@ -1,6 +1,6 @@
 # pluginmeshtastic
 
-Version 2.4, modifiée en décembre 2026 à partir de la version 2.1 officielle :
+Version 2.4.1, modifiée en décembre 2026 à partir de la version 2.1 officielle :
 <https://github.com/meshtastic/pluginmeshtastic> (commit 123698f). Licence GPL-3.0, comme l'original.
 
 ## En français
@@ -22,7 +22,8 @@ Toutes les radios du groupe doivent avoir la même région, le même mode radio,
 - L'onglet **Chat** écrit à un canal ou à une seule radio. L'historique est gardé.
 - Le chat d'ATAK (« All Chat Rooms » et messages privés) passe aussi par la radio.
 - Les gens sans ATAK lisent ces messages dans l'application Meshtastic, et leurs réponses arrivent dans ATAK.
-- Par sécurité, rien n'est envoyé sur un canal public (sans clé privée), sauf si tu l'autorises dans Réglages.
+- Par sécurité, rien n'est envoyé sur un canal public (sans clé privée), et les points TAK qui en viennent sont
+  ignorés, sauf si tu autorises « TAK sur un canal public » dans Réglages.
 
 **Nœuds**
 
@@ -45,6 +46,8 @@ Toutes les radios du groupe doivent avoir la même région, le même mode radio,
 
 **Changements depuis la version 2.1**
 
+- Sécurité (2.4.1) : clés, positions et messages ne sont plus écrits dans le journal du téléphone ; données TAK reçues
+  mieux contrôlées ; mot de passe d'équipe de 12 caractères au moins ; clés copiées masquées par Android.
 - Ajouté (2.4) : onglet Nœuds, et tout le panneau redessiné : Chat, Nœuds, Radio, Réglages.
 - Ajouté (2.3) : photos et petits fichiers par radio.
 - Ajouté (2.2) : onglet Chat, passerelle avec les utilisateurs sans ATAK, réglages de la radio, textes en français.

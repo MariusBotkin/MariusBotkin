@@ -7,6 +7,7 @@ import com.geeksville.mesh.ConfigProtos.Config.LoRaConfig
 import com.google.protobuf.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,5 +74,17 @@ class ChannelKeysTest {
     @Test fun otherLinksAreRefused() {
         for (bad in listOf("", "https://example.com/#CgMSAQE", "https://meshtastic.org/e/#", "https://meshtastic.org/e/#***",
             "https://meshtastic.org/e/", "CgMSAQESBggBQANIAQ")) assertNull(bad, ChannelLink.decode(bad))
+    }
+
+    @Test fun aShortTeamPasswordIsRefused() {
+        assertNotNull(ChannelKeys.passwordProblem(""))
+        assertNotNull(ChannelKeys.passwordProblem("onze-lettre"))
+        assertNull(ChannelKeys.passwordProblem("douze-lettre"))
+    }
+
+    /** Groups in groups, one byte each: reading a hundred thousand of them would crash ATAK. */
+    @Test fun aLinkMadeToCrashIsRefused() {
+        val groups = ByteArray(200_000) { if (it % 2 == 0) 0x9b.toByte() else 0x06 }
+        assertNull(ChannelLink.decode("https://meshtastic.org/e/#" + java.util.Base64.getUrlEncoder().encodeToString(groups)))
     }
 }

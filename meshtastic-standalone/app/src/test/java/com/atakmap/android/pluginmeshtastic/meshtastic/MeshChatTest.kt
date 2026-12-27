@@ -4,6 +4,7 @@ import com.geeksville.mesh.ChannelProtos.Channel
 import com.geeksville.mesh.ChannelProtos.ChannelSettings
 import com.google.protobuf.ByteString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -33,6 +34,8 @@ class MeshChatTest {
         var allowPublic = false
         var showInAtak = true
         var linked = 0
+        val heardOn = HashMap<UInt, Int>()
+        val withoutKey = HashSet<UInt>()
         var channels = listOf(channel(0, Channel.Role.PRIMARY, "TAK", ChannelKeys.fromPassword("secret-equipe")))
         val chat = MeshChat(this, this, this, ChatStore(null)) { now }
 
@@ -41,8 +44,8 @@ class MeshChatTest {
         override fun isReady() = ready
         override fun myNode() = node
         override fun nodeName(node: UInt) = stations.firstOrNull { it.node == node }?.name
-        override fun nodeChannel(node: UInt) = 0
-        override fun hasKey(node: UInt) = true
+        override fun nodeChannel(node: UInt) = heardOn[node] ?: 0
+        override fun hasKey(node: UInt) = node !in withoutKey
         override fun announcesName() = !takRole
         override fun channels() = channels
         override fun nextPacketId() = nextId++
@@ -292,5 +295,31 @@ class MeshChatTest {
         alpha.chat.onText(1u, MeshProtos.ID_BROADCAST, 500u, 0, "tapé sur la radio")
         assertEquals(listOf("moi: tapé sur la radio"), alpha.history())
         assertTrue(alpha.room.isEmpty())
+    }
+
+    @Test fun takDataIsOnlyTakenFromTheTeam() {
+        val alpha = Station(1u, "Radio 1", "Alpha")
+        alpha.channels = listOf(
+            channel(0, Channel.Role.PRIMARY, "TAK", ChannelKeys.fromPassword("secret-equipe")),
+            channel(1, Channel.Role.SECONDARY, "LongFast", ByteString.copyFrom(byteArrayOf(1))))
+        alpha.heardOn[9u] = 1
+        assertTrue("our channel", alpha.chat.takTrusted(2u, 0, false))
+        assertFalse("a channel everybody has", alpha.chat.takTrusted(9u, 1, false))
+        assertFalse("a channel we do not have", alpha.chat.takTrusted(9u, 5, false))
+        assertTrue("privately, from somebody of our channel", alpha.chat.takTrusted(2u, 0, true))
+        assertFalse("privately, from somebody met on the public channel", alpha.chat.takTrusted(9u, 0, true))
+        alpha.withoutKey.add(3u)
+        assertFalse("privately, from a radio that never said who it is", alpha.chat.takTrusted(3u, 0, true))
+        alpha.channels = emptyList()
+        assertFalse("before the channels are known", alpha.chat.takTrusted(2u, 0, false))
+    }
+
+    @Test fun takDataOfAPublicChannelIsTakenWhenTheUserAllowsIt() {
+        val alpha = Station(1u, "Radio 1", "Alpha")
+        alpha.channels = listOf(channel(0, Channel.Role.PRIMARY, "LongFast", ByteString.copyFrom(byteArrayOf(1))))
+        assertFalse(alpha.chat.takTrusted(2u, 0, false))
+        alpha.allowPublic = true
+        assertTrue(alpha.chat.takTrusted(2u, 0, false))
+        assertTrue(alpha.chat.takTrusted(2u, 0, true))
     }
 }

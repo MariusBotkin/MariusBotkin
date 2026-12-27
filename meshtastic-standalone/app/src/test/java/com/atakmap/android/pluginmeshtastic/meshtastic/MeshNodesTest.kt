@@ -218,4 +218,13 @@ class MeshNodesTest {
         assertEquals(-71, node.rssi)
         assertEquals("Bravo", node.longName)
     }
+
+    /** The radio reports channel 0 for it, which is not where its sender was met. */
+    @Test fun aPrivatePacketIsKnownAsSuch() {
+        fun privately(pki: Boolean) = MeshProtos.FromRadio.parseFrom(FromRadio.newBuilder().setPacket(MeshPacket.newBuilder()
+            .setFrom(bravo.toInt()).setTo(1).setId(7).setPkiEncrypted(pki)
+            .setDecoded(Data.newBuilder().setPortnum(PortNum.ATAK_PLUGIN))).build().toByteArray())!!.packet!!.privately
+        assertTrue(privately(true))
+        assertFalse(privately(false))
+    }
 }
