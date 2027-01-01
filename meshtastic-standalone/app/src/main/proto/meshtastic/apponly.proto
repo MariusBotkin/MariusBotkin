@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package meshtastic;
+
+import "meshtastic/channel.proto";
+import "meshtastic/config.proto";
+
+option java_outer_classname = "AppOnlyProtos";
+option java_package = "com.geeksville.mesh";
+
+/*
+ * The most compact possible representation for a set of channels: what a
+ * https://meshtastic.org/e/#... link or QR code carries.
+ */
+message ChannelSet {
+  /* Channel list with settings; the first one is the primary channel. */
+  repeated ChannelSettings settings = 1;
+
+  /* LoRa config */
+  Config.LoRaConfig lora_config = 2;
+}

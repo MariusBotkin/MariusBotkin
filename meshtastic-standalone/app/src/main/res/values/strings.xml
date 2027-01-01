@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App -->
+    <string name="app_name">Meshtastic ATAK</string>
+    <!-- description -->
+    <string name="app_desc">Relie ATAK à une radio Meshtastic en Bluetooth ou en USB : positions, objets, chat avec ou sans ATAK, et réglages de la radio.</string>
+</resources>
